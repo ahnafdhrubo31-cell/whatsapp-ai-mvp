@@ -1,0 +1,107 @@
+"""WhatsApp AI Auto-Reply SaaS — MVP v0.1 (FastAPI)
+
+Webhook যাচাই (GET) + মেসেজ গ্রহণ (POST) + ড্যাশবোর্ড API।
+MOCK_MODE=true (ডিফল্ট) হলে কোনো আসল Meta/Steadfast কল হয় না।
+"""
+from datetime import datetime
+
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import PlainTextResponse
+
+from app import models
+from app.catalog.products import SAMPLE_PRODUCTS
+from app.config import settings
+from app.conversations import handle_incoming
+from app.dashboard.router import router as dashboard_router
+from app.database import SessionLocal, init_db
+from app.followup.scheduler import schedule_first
+from app.whatsapp.client import OUTBOX, WhatsAppClient
+
+app = FastAPI(title="WhatsApp AI Auto-Reply MVP", version="0.1.0")
+app.include_router(dashboard_router)
+
+init_db()
+
+def seed_products():
+    db = SessionLocal()
+    try:
+        if db.query(models.Product).count() == 0:
+            db.add(models.Shop(name=settings.SHOP_NAME))
+            for p in SAMPLE_PRODUCTS:
+                db.add(models.Product(sku=p["sku"], name=p["name"], name_bn=p["name_bn"],
+                                      price=p["price"], stock=p["stock"],
+                                      variants=p["variants"]))
+            db.commit()
+    finally:
+        db.close()
+
+seed_products()
+
+@app.get("/")
+def root():
+    return {"service": "whatsapp-ai-mvp", "version": "0.1.0",
+            "mock_mode": settings.mock_mode, "shop": settings.SHOP_NAME,
+            "channel": "whatsapp-only (trial 1 month)"}
+
+@app.get("/health")
+def health():
+    return {"ok": True, "mock_mode": settings.mock_mode, "time": datetime.utcnow().isoformat()}
+
+# ---- WhatsApp Webhook যাচাই (Meta-র নিয়ম) ----
+@app.get("/webhook/whatsapp")
+def verify_webhook(hub_mode: str = Query("", alias="hub.mode"),
+                   hub_challenge: str = Query("", alias="hub.challenge"),
+                   hub_verify_token: str = Query("", alias="hub.verify_token")):
+    if hub_mode == "subscribe" and hub_verify_token == settings.VERIFY_TOKEN:
+        return PlainTextResponse(hub_challenge)
+    return PlainTextResponse("verification failed", status_code=403)
+
+# ---- WhatsApp মেসেজ গ্রহণ ----
+@app.post("/webhook/whatsapp")
+async def receive_webhook(request: Request):
+    payload = await request.json()
+    wa = WhatsAppClient()
+    try:
+        entry = payload["entry"][0]["changes"][0]["value"]
+        messages = entry.get("messages", [])
+        for m in messages:
+            wa_id = m.get("from", "")
+            mtype = m.get("type", "text")
+            if mtype == "text":
+                reply = handle_incoming(wa_id, "text", body=m.get("text", {}).get("body", ""))
+            elif mtype == "image":
+                # আসল পথে: wa.download_media(m['image']['id']) -> vision
+                reply = handle_incoming(wa_id, "image", media_bytes=b"",
+                                        filename=m.get("image", {}).get("caption", "product.jpg"))
+            elif mtype in ("audio", "voice"):
+                # আসল পথে: অডিও ডাউনলোড -> STT -> টেক্সট; উত্তর টেক্সটে
+                reply = handle_incoming(wa_id, "audio", media_bytes=b"")
+            else:
+                reply = "দুঃখিত, এই ধরনের মেসেজ এখনো সাপোর্ট করা হয় না। টেক্সট, ছবি বা ভয়েস পাঠান।"
+            wa.send_text(wa_id, reply)
+            # আগ্রহী কাস্টমার চিহ্নিত করা — ফলোআপের জন্য (DB-তে FollowUp রো)
+            _track_interest(wa_id, reply)
+    except (KeyError, IndexError, TypeError):
+        # Meta-র status update ইত্যাদি — উত্তর দেওয়ার কিছু নেই
+        pass
+    return {"ok": True}
+
+def _track_interest(wa_id: str, reply: str):
+    """দাম জেনে অর্ডার না করলে ফলোআপ নির্ধারণ — প্রথমটি ~৪ ঘণ্টা পর।"""
+    if "দাম" not in reply:
+        return
+    db = SessionLocal()
+    try:
+        existing = db.query(models.FollowUp).filter(
+            models.FollowUp.customer_wa_id == wa_id,
+            models.FollowUp.status == "scheduled").first()
+        if not existing:
+            db.add(models.FollowUp(customer_wa_id=wa_id, next_at=schedule_first(datetime.utcnow())))
+            db.commit()
+    finally:
+        db.close()
+
+@app.get("/debug/outbox")
+def debug_outbox():
+    """Mock-এ কী পাঠানো হলো তা দেখা (ট্রায়াল/ডিবাগের জন্য)।"""
+    return {"outbox": OUTBOX}
