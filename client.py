@@ -1,0 +1,57 @@
+"""WhatsApp Cloud API ক্লায়েন্ট — MOCK_MODE=true হলে কোনো আসল কল হয় না।
+
+আসল পথ: POST https://graph.facebook.com/{version}/{phone_number_id}/messages
+হেডার: Authorization: Bearer WHATSAPP_TOKEN
+"""
+import httpx
+
+from app.config import settings
+
+# টেস্টে কী পাঠানো হলো তা দেখার জন্য ইন-মেমরি আউটবক্স (mock-এই ব্যবহৃত হয়)
+OUTBOX: list[dict] = []
+
+class WhatsAppClient:
+    def __init__(self, mock: bool | None = None):
+        self.mock = settings.mock_mode if mock is None else mock
+        self.phone_number_id = settings.WHATSAPP_PHONE_NUMBER_ID
+        self.token = settings.WHATSAPP_TOKEN
+
+    def send_text(self, to: str, body: str) -> dict:
+        if self.mock:
+            msg = {"to": to, "body": body, "id": f"mock-{len(OUTBOX)+1:04d}", "mock": True}
+            OUTBOX.append(msg)
+            return msg
+        url = (f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
+               f"{self.phone_number_id}/messages")
+        payload = {"messaging_product": "whatsapp", "to": to,
+                   "type": "text", "text": {"body": body}}
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+        r = httpx.post(url, json=payload, headers=headers, timeout=20)
+        r.raise_for_status()
+        return r.json()
+
+    def send_template(self, to: str, template_name: str, params: list[str] | None = None) -> dict:
+        """২৪ ঘণ্টার উইন্ডোর বাইরে ফলোআপ পাঠাতে Meta-অনুমোদিত টেমপ্লেট লাগে।
+        TODO (লাইভে): Meta-তে টেমপ্লেট অনুমোদন নিয়ে নামটি এখানে বসান।"""
+        if self.mock:
+            msg = {"to": to, "template": template_name, "params": params or [],
+                   "id": f"mock-tpl-{len(OUTBOX)+1:04d}", "mock": True}
+            OUTBOX.append(msg)
+            return msg
+        url = (f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
+               f"{self.phone_number_id}/messages")
+        payload = {"messaging_product": "whatsapp", "to": to, "type": "template",
+                   "template": {"name": template_name, "language": {"code": "bn"},
+                                "components": [{"type": "body", "parameters":
+                                    [{"type": "text", "text": p} for p in (params or [])]}]}}
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+        r = httpx.post(url, json=payload, headers=headers, timeout=20)
+        r.raise_for_status()
+        return r.json()
+
+    def download_media(self, media_id: str) -> bytes:
+        """ছবি/ভয়েস ডাউনলোড — mock-এ খালি বাইট; আসল পথে Graph API দিয়ে URL নিয়ে ডাউনলোড।"""
+        if self.mock:
+            return b""
+        # TODO (লাইভে): GET /{media_id} -> url, তারপর Bearer টোকেন দিয়ে ডাউনলোড
+        raise NotImplementedError("TODO: Graph API media download বাস্তবায়ন করুন")
