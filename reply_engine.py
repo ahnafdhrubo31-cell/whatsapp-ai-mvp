@@ -1,0 +1,120 @@
+"""AI রিপ্লাই ইঞ্জিন — কী না থাকলে অনুমান করে বলবে না, হ্যান্ডওভার করবে (প্ল্যান §৮)।
+
+নিয়ম: দাম/স্টক/ডেলিভারি/অর্ডার/মানুষ — এগুলো রুল ইঞ্জিনই ঠিক করে
+(দাম-মোট কখনো LLM-এর হাতে যায় না)। শুধু অজানা / খোলা প্রশ্নে,
+OPENAI_API_KEY থাকলে, ক্যাটালগ কনটেক্সটসহ LLM ব্যবহার করা হয়;
+LLM ব্যর্থ হলে রুল ইঞ্জিনের হ্যান্ডওভার উত্তর দেওয়া হয়।
+"""
+import re
+from app.catalog.products import find_product_by_text
+from app.config import settings
+
+GREETINGS = ("hi", "hello", "hey", "সালাম", "আসসালামু", "হ্যালো", "হাই")
+ORDER_WORDS = ("অর্ডার", "order", "কিনতে চাই", "নিতে চাই", "kinte chai", "nite chai")
+PRICE_WORDS = ("দাম", "price", "কত", "koto", "dam", "প্রাইস")
+STOCK_WORDS = ("স্টক", "stock", "আছে", "ase", "available")
+DELIVERY_WORDS = ("ডেলিভারি", "delivery", "পাঠাতে", "কুরিয়ার", "courier", "cod", "ক্যাশ অন")
+STATUS_WORDS = ("অর্ডার কোথায়", "order status", "ট্র্যাক", "track", "পার্সেল", "parcel")
+HUMAN_WORDS = ("মানুষ", "human", "agent", "এজেন্ট", "কল", "ফোনে কথা")
+NO_WORDS = ("লাগবে না", "না", "no", "lagbe na", "আর মেসেজ", "stop")
+
+def detect_intent(text: str) -> str:
+    t = (text or "").lower().strip()
+    if any(w in t for w in HUMAN_WORDS):
+        return "human"
+    if any(w in t for w in STATUS_WORDS):
+        return "order_status"
+    if any(w in t for w in DELIVERY_WORDS):
+        return "delivery"
+    if any(w in t for w in ORDER_WORDS):
+        return "order"
+    if any(w in t for w in PRICE_WORDS):
+        return "price"
+    if any(w in t for w in STOCK_WORDS):
+        return "stock"
+    if any(w in t for w in GREETINGS):
+        return "greeting"
+    return "unknown"
+
+def is_opt_out(text: str) -> bool:
+    t = (text or "").lower()
+    return ("আর মেসেজ" in t or "stop" in t or "লাগবে না" in t
+            or "মেসেজ দেবেন না" in t or "unsubscribe" in t)
+
+def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ") -> dict:
+    """রিটার্ন: {"reply": str, "intent": str, "product": dict|None, "handoff": bool}"""
+    intent = detect_intent(text)
+    product = find_product_by_text(text, products)
+
+    if intent == "human":
+        return {"reply": "অবশ্যই, আমাদের একজন এজেন্টের সঙ্গে যুক্ত করে দিচ্ছি। কিছুক্ষণের মধ্যে তিনি উত্তর দেবেন।",
+                "intent": intent, "product": None, "handoff": True}
+    if intent == "order_status":
+        return {"reply": "আপনার অর্ডার নম্বরটি জানালে আমি সর্বশেষ অবস্থা ও ট্র্যাকিং জানিয়ে দিচ্ছি।",
+                "intent": intent, "product": None, "handoff": False}
+    if intent == "greeting":
+        names = "、".join(p["name_bn"] for p in products[:3])
+        return {"reply": f"আসসালামু আলাইকুম! {shop_name}-এ স্বাগতম। দাম, স্টক বা অর্ডার — যেকোনো বিষয়ে জিজ্ঞেস করুন। যেমন: পাঞ্জাবির দাম কত?",
+                "intent": intent, "product": None, "handoff": False}
+    if intent in ("price", "stock") and product:
+        stock_txt = "স্টকে আছে" if product["stock"] > 0 else "এই মুহূর্তে স্টক শেষ"
+        return {"reply": f"{product['name_bn']} ({product['name']}) — দাম {product['price']:.0f} টাকা। {stock_txt} ({product['stock']}টি)। সাইজ/কালার: {product['variants']}। অর্ডার করতে চাইলে 'অর্ডার করতে চাই' লিখুন।",
+                "intent": intent, "product": product, "handoff": False}
+    if intent in ("price", "stock") and not product:
+        return {"reply": "কোন প্রোডাক্টের দাম জানতে চাইছেন, নামটি একটু লিখবেন? যেমন: পাঞ্জাবি, টি-শার্ট, ঘড়ি।",
+                "intent": intent, "product": None, "handoff": False}
+    if intent == "delivery":
+        return {"reply": "ডেলিভারি চার্জ ঢাকার ভেতরে ৬০ টাকা, ঢাকার বাইরে ১২০ টাকা। ক্যাশ অন ডেলিভারি (COD) আছে। ঢাকার ভেতরে ১-২ দিন, বাইরে ২-৩ দিন লাগে।",
+                "intent": intent, "product": None, "handoff": False}
+    if intent == "order" and product:
+        return {"reply": f"অবশ্যই! {product['name_bn']}-এর অর্ডার নিচ্ছি। প্রথমে আপনার নামটি লিখুন।",
+                "intent": intent, "product": product, "handoff": False}
+    if intent == "order":
+        return {"reply": "কোন প্রোডাক্টটি অর্ডার করতে চান, নামটি লিখুন। যেমন: পাঞ্জাবি, টি-শার্ট।",
+                "intent": intent, "product": None, "handoff": False}
+    # অজানা / খোলা প্রশ্ন: কী থাকলে LLM, না থাকলে বা ব্যর্থ হলে হ্যান্ডওভার
+    if settings.OPENAI_API_KEY:
+        try:
+            from app.catalog.products import SAMPLE_PRODUCTS as _CATALOG
+            llm_reply = generate_with_llm(
+                text, context="", products=_CATALOG, shop_name=shop_name)
+            return {"reply": llm_reply, "intent": "unknown",
+                    "product": None, "handoff": False}
+        except Exception:
+            pass  # নিচে হ্যান্ডওভার উত্তরে পড়বে
+    # অজানা প্রশ্নে অনুমান নয় — হ্যান্ডওভার
+    return {"reply": "আপনার প্রশ্নটি আমি ঠিক বুঝতে পারিনি। আমাদের এজেন্ট যাচাই করে জানাচ্ছেন — কিছুক্ষণ অপেক্ষা করুন।",
+            "intent": "unknown", "product": None, "handoff": True}
+
+def generate_with_llm(text: str, context: str = "", products=None,
+                      shop_name: str = "ধ্রুব শপ") -> str:
+    """আসল LLM কল — ক্যাটালগ কনটেক্সটসহ। কী না থাকলে LLMError ওঠে।
+
+    context দেওয়া থাকলে সেটাই ব্যবহৃত হয়, না থাকলে products থেকে
+    ক্যাটালগ কনটেক্সট বানানো হয়। দাম/মোটের হিসাব এখানে করা হয় না —
+    সেটা রুল ইঞ্জিনের কাজ, LLM শুধু খোলা প্রশ্নের উত্তর দেয়।
+    """
+    from app.ai.llm_client import LLMClient, LLMError, build_catalog_context
+
+    if not settings.OPENAI_API_KEY:
+        raise LLMError(
+            "OPENAI_API_KEY সেট করা নেই — .env ফাইলে OPENAI_API_KEY বসান। "
+            "কী কখনো চ্যাটে বা কোডে পাঠাবেন না, শুধু .env-এ রাখুন।")
+    catalog = context or build_catalog_context(products or [], shop_name)
+    client = LLMClient(api_key=settings.OPENAI_API_KEY,
+                       model=settings.LLM_MODEL)
+    return client.chat([
+        {"role": "system",
+         "content": _llm_system_prompt(shop_name) + "\n\n" + catalog},
+        {"role": "user", "content": text},
+    ])
+
+
+def _llm_system_prompt(shop_name: str) -> str:
+    from app.ai.llm_client import SYSTEM_PROMPT_TEMPLATE
+    return SYSTEM_PROMPT_TEMPLATE.format(shop=shop_name)
+
+def extract_phone(text: str):
+    """বাংলাদেশি মোবাইল: 01XXXXXXXXX (১১ ডিজিট)।"""
+    m = re.search(r"(?:\+?88)?01[3-9]\d{8}", (text or "").replace(" ", "").replace("-", ""))
+    return m.group(0)[-11:] if m else None
