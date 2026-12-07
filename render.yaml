@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: whatsapp-ai-mvp
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: MOCK_MODE
+        value: "true"
+      - key: VERIFY_TOKEN
+        value: dhruba-verify-123
+      - key: SHOP_NAME
+        value: ধ্রুব শপ
+      - key: DELIVERY_DHAKA
+        value: "60"
+      - key: DELIVERY_OUTSIDE_DHAKA
+        value: "120"
+      - key: LLM_MODEL
+        value: gpt-4o-mini
+      - key: VISION_MODEL
+        value: gpt-4o
+      - key: STT_MODEL
+        value: whisper-1
