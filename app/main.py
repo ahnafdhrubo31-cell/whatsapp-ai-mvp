@@ -12,6 +12,7 @@ from app import models
 from app.catalog.products import SAMPLE_PRODUCTS
 from app.config import settings
 from app.conversations import handle_incoming
+from app.dashboard.page import dashboard_response
 from app.dashboard.router import router as dashboard_router
 from app.database import SessionLocal, init_db
 from app.followup.scheduler import schedule_first
@@ -42,6 +43,11 @@ def root():
     return {"service": "whatsapp-ai-mvp", "version": "0.1.0",
             "mock_mode": settings.mock_mode, "shop": settings.SHOP_NAME,
             "channel": "whatsapp-only (trial 1 month)"}
+
+@app.get("/dashboard")
+def dashboard_page():
+    """সুন্দর বাংলা ড্যাশবোর্ড পেজ।"""
+    return dashboard_response()
 
 @app.get("/health")
 def health():
