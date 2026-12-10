@@ -31,6 +31,11 @@ class Settings:
     MOCK_MODE: str = _env("MOCK_MODE", "true").lower()  # "true" = আসল API কল নয়
     SHOP_NAME: str = _env("SHOP_NAME", "ধ্রুব শপ")
 
+    # আসল প্রোডাক্ট — Kopotakkho Mart ওয়েবসাইট; /api/* এই সাইটে 404 দেয়,
+    # তাই শুধু /wa-products ব্যবহার করা হয়। সাইট ডাউন থাকলে নমুনা প্রোডাক্ট চলে।
+    WEBSITE_PRODUCTS_URL: str = _env(
+        "WEBSITE_PRODUCTS_URL", "https://kopotakkhomart.com/wa-products")
+
     # ডেলিভারি চার্জ (টাকা) — প্ল্যানে এখনো চূড়ান্ত হয়নি, .env থেকে বদলানো যায়
     DELIVERY_DHAKA: int = int(_env("DELIVERY_DHAKA", "60") or 60)
     DELIVERY_OUTSIDE_DHAKA: int = int(_env("DELIVERY_OUTSIDE_DHAKA", "120") or 120)
