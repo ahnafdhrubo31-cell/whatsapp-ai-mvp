@@ -20,6 +20,13 @@ GREETINGS = ("hi", "hello", "hey", "সালাম", "আসসালামু"
 ORDER_WORDS = ("অর্ডার", "order", "কিনতে চাই", "নিতে চাই", "kinte chai", "nite chai")
 PRICE_WORDS = ("দাম", "price", "কত", "koto", "dam", "প্রাইস")
 STOCK_WORDS = ("স্টক", "stock", "আছে", "ase", "available")
+# সব প্রোডাক্টের তালিকা চাওয়া — দাম/স্টক যাচাইয়ের আগেই ধরা হয়,
+# কারণ "কি কি প্রোডাক্ট আছে?"-তে "আছে" থাকলেও সেটা তালিকার প্রশ্ন
+LIST_WORDS = ("কি কি প্রোডাক্ট আছে", "কি কি প্রোডাক্ট", "কি কি আছে",
+              "সব প্রোডাক্ট", "প্রোডাক্ট লিস্ট", "প্রোডাক্টগুলো", "প্রোডাক্ট গুলো",
+              "ক্যাটালগ", "কি কি পাওয়া যায়", "আপনাদের কাছে কি", "তোমাদের কাছে কি",
+              "সবগুলো প্রোডাক্ট", "product list", "what products",
+              "show all products", "catalogue", "catalog")
 DELIVERY_WORDS = ("ডেলিভারি", "delivery", "পাঠাতে", "কুরিয়ার", "courier", "cod", "ক্যাশ অন")
 STATUS_WORDS = ("অর্ডার কোথায়", "order status", "ট্র্যাক", "track", "পার্সেল", "parcel")
 HUMAN_WORDS = ("মানুষ", "human", "agent", "এজেন্ট", "কল", "ফোনে কথা")
@@ -29,6 +36,8 @@ def detect_intent(text: str) -> str:
     t = (text or "").lower().strip()
     if any(w in t for w in HUMAN_WORDS):
         return "human"
+    if any(w in t for w in LIST_WORDS):
+        return "list"
     if any(w in t for w in STATUS_WORDS):
         return "order_status"
     if any(w in t for w in DELIVERY_WORDS):
@@ -48,11 +57,40 @@ def is_opt_out(text: str) -> bool:
     return ("আর মেসেজ" in t or "stop" in t or "লাগবে না" in t
             or "মেসেজ দেবেন না" in t or "unsubscribe" in t)
 
+_BN_NUMERALS = "০১২৩৪৫৬৭৮৯"
+
+def _bn_num(n: int) -> str:
+    """তালিকার নম্বর বাংলায় (১, ২, ৩...)।"""
+    return "".join(_BN_NUMERALS[int(d)] for d in str(n))
+
+def format_product_list(products) -> str:
+    """ক্যাটালগের সব প্রোডাক্ট নাম + আসল দামসহ তালিকা।
+
+    products প্যারামিটার থেকেই বানানো হয় (আলাদা তালিকা হার্ডকোড করা হয় না),
+    তাই ওয়েবসাইটের প্রোডাক্ট যুক্ত হলে তালিকাও নিজে নিজে সেখান থেকেই আসবে।
+    দামের ফরম্যাট দামের উত্তরের মতোই (যেমন: 1250 টাকা) — অনুমান নয়, ক্যাটালগের দাম।
+    """
+    if not products:
+        return "এই মুহূর্তে প্রোডাক্টের তালিকা পাওয়া যাচ্ছে না। কিছুক্ষণ পর আবার জানাবেন।"
+    lines = ["আমাদের কাছে এই প্রোডাক্টগুলো আছে:"]
+    for i, p in enumerate(products, 1):
+        lines.append(f"{_bn_num(i)}. {p['name_bn']} — {p['price']:.0f} টাকা")
+    lines.append("কোনোটার দাম বা বিস্তারিত জানতে চাইলে নামটা লিখুন।")
+    return "\n".join(lines)
+
 def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ") -> dict:
     """রিটার্ন: {"reply": str, "intent": str, "product": dict|None, "handoff": bool}"""
     intent = detect_intent(text)
     product = find_product_by_text(text, products)
 
+    if intent == "list":
+        # নির্দিষ্ট প্রোডাক্টের দাম/স্টক জানতে চাইলে (যেমন "আপনাদের কাছে কি পাঞ্জাবি আছে?")
+        # সেটার উত্তর দেওয়া — পুরো তালিকা নয়
+        if product and any(w in (text or "").lower() for w in PRICE_WORDS + STOCK_WORDS):
+            intent = "stock"
+        else:
+            return {"reply": format_product_list(products),
+                    "intent": "list", "product": None, "handoff": False}
     if intent == "human":
         return {"reply": "অবশ্যই, আমাদের একজন এজেন্টের সঙ্গে যুক্ত করে দিচ্ছি। কিছুক্ষণের মধ্যে তিনি উত্তর দেবেন।",
                 "intent": intent, "product": None, "handoff": True}
