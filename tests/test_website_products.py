@@ -263,3 +263,148 @@ def test_stock_question_lists_all_matches(monkeypatch, _clean_conversation):
     assert "খাঁটি সরিষা ফুলের মধু" in reply
     assert "স্টকে" in reply
     assert "কোনটা চান" in reply
+
+
+# --- র‍্যাংক করা মেলানো (লাইভ বাগ ২০২৬-১২-১০ ২০:০১-২০:০৪) ---
+# যাচাই করা সাইটের ডেটা: ?q=cooker খালি, ?q=prestige ১০টা (স্লাইসার প্রথম),
+# ?q=grinder ৩টা, ?q=chopper ৪টা, ?q=osaka ১টা (Osaka চপার, brand null)।
+PRESTIGE_JSON = [
+    {"id": 279, "name": "Electric Vegetable Slicer/Cutter-সবজি কাটার মেশিন", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1950, "mrp": 2500, "stock": 72, "in_stock": True},
+    {"id": 298, "name": "Prestige Electric Grinder", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1450, "mrp": 1800, "stock": 80, "in_stock": True},
+    {"id": 299, "name": "Prestige Multi Cooker 3 Ltr Green", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1499, "mrp": 1900, "stock": 89, "in_stock": True},
+    {"id": 286, "name": "Prestige Multi Mini Cooker 2.0 Ltr Yellow", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1050, "mrp": 1400, "stock": 73, "in_stock": True},
+    {"id": 296, "name": "Prestige Multi Mini Cooker 2.2 Ltr Read", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1450, "mrp": 1800, "stock": 87, "in_stock": True},
+    {"id": 289, "name": "Prestige Multi Mini Cooker 2.2ltr Green", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1450, "mrp": 1800, "stock": 97, "in_stock": True},
+    {"id": 288, "name": "Prestige Multi Mini Cooker 3 Ltr Green", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1299, "mrp": 1600, "stock": 79, "in_stock": True},
+    {"id": 295, "name": "Prestige Multi Mini Cooker 3 Ltr Red", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1299, "mrp": 1600, "stock": 96, "in_stock": True},
+    {"id": 285, "name": "Prestige Multi Mini Cooker 3 Ltr Yellow", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1299, "mrp": 1600, "stock": 93, "in_stock": True},
+    {"id": 297, "name": "Prestige Multifunctional Cooker 3 Ltr Pink", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1550, "mrp": 2000, "stock": 66, "in_stock": True},
+]
+
+GRINDER_JSON = [
+    {"id": 263, "name": "Electric Grinder 1000w Model -FP824", "brand": None,
+     "category": "Home Appliance", "price": 999, "mrp": 1300, "stock": 99, "in_stock": True},
+    {"id": 298, "name": "Prestige Electric Grinder", "brand": "Prestige",
+     "category": "Home Appliance", "price": 1450, "mrp": 1800, "stock": 80, "in_stock": True},
+    {"id": 265, "name": "Silver Crest Stainless Steel Body Electric Mini Grinder 1500 Watt (Germany Technology)",
+     "brand": "Silver Crest", "category": "Home Appliance", "price": 999, "mrp": 1300,
+     "stock": 999, "in_stock": True},
+]
+
+CHOPPER_JSON = [
+    {"id": 255, "name": "Vegetable Chopper & Slicer 16 in 1 – মাল্টিফাংশনাল কাটিং টুল", "brand": None,
+     "category": "Home Appliance", "price": 1099, "mrp": 1400, "stock": 97, "in_stock": True},
+    {"id": 266, "name": "Manual Vegetable Chopper", "brand": None,
+     "category": "Home Appliance", "price": 449, "mrp": 600, "stock": 85, "in_stock": True},
+    {"id": 269, "name": "পুশ চপার- Push Chopper", "brand": None,
+     "category": "Home Appliance", "price": 699, "mrp": 900, "stock": 87, "in_stock": True},
+    # লাইভে brand null ছিল — নামের বড় হাতের ইংরেজি ("Osaka") মেলাতেই হতো
+    {"id": 281, "name": "Osaka Multifunctional Mini Chopper", "brand": None,
+     "category": "Home Appliance", "price": 799, "mrp": 1000, "stock": 65, "in_stock": True},
+]
+
+FIRST10_JSON = [
+    {"id": 1, "name": "A9 pro Airpods", "brand": None, "category": "Earphone",
+     "price": 899, "mrp": 1200, "stock": 50, "in_stock": True},
+    {"id": 2, "name": "Chicken Plucker", "brand": None, "category": "Home Appliance",
+     "price": 750, "mrp": 1000, "stock": 40, "in_stock": True},
+    {"id": 3, "name": "Digital Hand Weight Machine", "brand": None, "category": "Home Appliance",
+     "price": 499, "mrp": 700, "stock": 30, "in_stock": True},
+    {"id": 4, "name": "Digital Mini Weighing Scale", "brand": None, "category": "Home Appliance",
+     "price": 499, "mrp": 700, "stock": 30, "in_stock": True},
+    {"id": 263, "name": "Electric Grinder 1000w Model -FP824", "brand": None,
+     "category": "Home Appliance", "price": 999, "mrp": 1300, "stock": 99, "in_stock": True},
+]
+
+
+def _shop_get(url, params=None, timeout=None):
+    """আসল সাইটের মতো q অনুযায়ী উত্তর — যাচাই করা লাইভ ডেটা।"""
+    q = ((params or {}).get("q") or "").lower()
+    if q == "":
+        return _FakeResponse(FIRST10_JSON)
+    if q == "prestige":
+        return _FakeResponse(PRESTIGE_JSON)
+    if q == "grinder":
+        return _FakeResponse(GRINDER_JSON)
+    if q == "chopper":
+        return _FakeResponse(CHOPPER_JSON)
+    if q == "osaka":
+        return _FakeResponse([CHOPPER_JSON[3]])
+    if q == "মধু":
+        return _FakeResponse(HONEY_JSON)
+    return _FakeResponse([])
+
+
+def _recording_shop_get(calls):
+    def _get(url, params=None, timeout=None):
+        calls.append(((params or {}).get("q") or "").lower())
+        return _shop_get(url, params, timeout)
+    return _get
+
+
+def test_cooker_question_lists_cookers_not_slicer(monkeypatch, _clean_conversation):
+    # লাইভ বাগ: "Prestige multinational mini cooker"-তে স্লাইসারের (৳1950)
+    # একক উত্তর আসত — 'Prestige' মিলিয়ে ক্যাটালগের প্রথমটাই ধরা হতো
+    calls = []
+    monkeypatch.setattr(website_catalog, "http_get", _recording_shop_get(calls))
+    reply = handle_text(_clean_conversation, "Prestige multinational mini cooker এর দাম কত")
+    assert "Prestige Multi Mini Cooker" in reply
+    assert "1050" in reply and "1299" in reply
+    assert "Slicer" not in reply  # স্লাইসার সেরা স্কোর পায়নি — তালিকায় আসবে না
+    assert "Prestige Electric Grinder" not in reply
+    assert "Weighing Scale" not in reply  # ক্যাশের দুর্বল 'mini' মিলও হার মানবে
+    assert "কোনটা চান" in reply
+    # একটাই q শব্দে ভরসা করা হয়নি — 'cooker'-ও চেষ্টা হয়েছে (সাইটে খালি আসে)
+    assert "cooker" in calls
+
+
+def test_grinder_question_lists_grinders(monkeypatch, _clean_conversation):
+    monkeypatch.setattr(website_catalog, "http_get", _shop_get)
+    reply = handle_text(_clean_conversation, "grinder এর দাম কত")
+    for name, price in [("Electric Grinder 1000w", "999"),
+                        ("Prestige Electric Grinder", "1450"),
+                        ("Silver Crest", "999")]:
+        assert name in reply and price in reply
+    assert "Slicer" not in reply
+    assert "কোনটা চান" in reply
+
+
+def test_specific_grinder_question_gives_single_reply(monkeypatch, _clean_conversation):
+    # "prestige electric grinder" — তিনটা শব্দই মেলা একটাই প্রোডাক্ট,
+    # তাই তালিকা নয়, একক উত্তর
+    monkeypatch.setattr(website_catalog, "http_get", _shop_get)
+    reply = handle_text(_clean_conversation, "prestige electric grinder এর দাম কত")
+    assert "Prestige Electric Grinder" in reply and "1450" in reply
+    assert "Slicer" not in reply
+    assert "কোনটা চান" not in reply
+
+
+def test_osaka_chopper_question_finds_it(monkeypatch, _clean_conversation):
+    # লাইভ বাগ: "osaka multinational mini chopper"-তে "পাওয়া যায়নি" আসত —
+    # brand null ছিল, আর নামের বড় হাতের ইংরেজি ("Osaka") মিলত না
+    monkeypatch.setattr(website_catalog, "http_get", _shop_get)
+    reply = handle_text(_clean_conversation, "osaka multinational mini chopper এর দাম কত?")
+    assert "Osaka Multifunctional Mini Chopper" in reply
+    assert "799" in reply
+    assert "Weighing Scale" not in reply  # ক্যাশের দুর্বল 'mini' মিল হার মানবে
+    assert "কোনটা চান" not in reply  # একটাই সেরা মিল — একক উত্তর
+
+
+def test_not_found_reply_never_mentions_sample_products(monkeypatch, _clean_conversation):
+    # লাইভ বাগ: না পেলে "যেমন: পাঞ্জাবি, টি-শার্ট, ঘড়ি" আসত — নমুনার নাম
+    monkeypatch.setattr(website_catalog, "http_get", _shop_get)
+    reply = handle_text(_clean_conversation, "টেবিল ফ্যানের দাম কত?")
+    for sample_name in ["পাঞ্জাবি", "টি-শার্ট", "ঘড়ি", "সুতি পাঞ্জাবি",
+                        "প্রিমিয়াম টি-শার্ট", "অ্যানালগ ঘড়ি", "স্নিকার্স", "হ্যান্ডব্যাগ"]:
+        assert sample_name not in reply
+    assert "নামটি" in reply  # নাম জিজ্ঞেস করা হয় — উদাহরণ ছাড়াই বা আসল উদাহরণসহ
