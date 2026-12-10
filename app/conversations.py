@@ -90,11 +90,20 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
         # অন্য কিছু জানতে চাইলে (দাম/ডেলিভারি/...) — সাধারণভাবে উত্তর দেওয়া হবে
 
     result = generate_reply(text, products, settings.SHOP_NAME)
-    if result["intent"] in ("price", "stock", "order") and not result["product"]:
-        # ক্যাশের প্রথম ১০টার বাইরে প্রোডাক্ট হতে পারে — ওয়েবসাইটে শব্দ দিয়ে খোঁজা
+    if result["intent"] in ("price", "stock", "order"):
+        # ক্যাশের প্রথম ১০টায় দুর্বল মিল থাকলেও সাইটে আরও ভালো মিল থাকতে পারে
+        # (যেমন ক্যাশের "Electric Grinder" বনাম সাইটের "Prestige Electric Grinder",
+        # বা "mini" মিলিয়ে "Digital Mini Weighing Scale") — ওয়েবসাইটে আরও
+        # শব্দ দিয়ে খুঁজে একসঙ্গে র‍্যাংক করা হয়, তাই সঠিক প্রোডাক্টটাই আসে
         searched = website_catalog.search_website_products(text)
         if searched:
-            result = generate_reply(text, searched + products, settings.SHOP_NAME)
+            seen = set()
+            combined = []
+            for p in searched + products:
+                if p.get("sku") not in seen:
+                    seen.add(p.get("sku"))
+                    combined.append(p)
+            result = generate_reply(text, combined, settings.SHOP_NAME)
     if result["intent"] == "order" and result["product"]:
         ACTIVE_DRAFTS[wa_id] = OrderDraft(result["product"])
         return result["reply"] + " " + ACTIVE_DRAFTS[wa_id].next_question()
