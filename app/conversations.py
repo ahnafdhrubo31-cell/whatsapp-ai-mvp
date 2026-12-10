@@ -12,6 +12,7 @@ from app import models
 from app.ai.reply_engine import detect_intent, generate_reply, is_opt_out, normalize_bengali_digits
 from app.ai.speech import get_stt_provider
 from app.ai.vision import get_vision_provider, reply_for_image
+from app.catalog import website as website_catalog
 from app.catalog.products import SAMPLE_PRODUCTS, find_product_by_text
 from app.config import settings
 from app.database import SessionLocal
@@ -25,7 +26,8 @@ AWAITING_PRODUCT: set[str] = set()
 
 def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) -> str:
     wa_client = wa_client or WhatsAppClient()
-    products = SAMPLE_PRODUCTS
+    # আসল প্রোডাক্ট ওয়েবসাইট থেকে (৫ মিনিট ক্যাশ) — সাইট ডাউন থাকলে নমুনা
+    products = website_catalog.get_products()
     # বাংলা সংখ্যা (০-৯) আগেই ইংরেজিতে বদলে নেওয়া — ফোন, পরিমাণ, সব যাচাইয়ে কাজ করে
     text = normalize_bengali_digits(text or "")
 
@@ -88,6 +90,11 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
         # অন্য কিছু জানতে চাইলে (দাম/ডেলিভারি/...) — সাধারণভাবে উত্তর দেওয়া হবে
 
     result = generate_reply(text, products, settings.SHOP_NAME)
+    if result["intent"] in ("price", "stock", "order") and not result["product"]:
+        # ক্যাশের প্রথম ১০টার বাইরে প্রোডাক্ট হতে পারে — ওয়েবসাইটে শব্দ দিয়ে খোঁজা
+        searched = website_catalog.search_website_products(text)
+        if searched:
+            result = generate_reply(text, searched + products, settings.SHOP_NAME)
     if result["intent"] == "order" and result["product"]:
         ACTIVE_DRAFTS[wa_id] = OrderDraft(result["product"])
         return result["reply"] + " " + ACTIVE_DRAFTS[wa_id].next_question()
