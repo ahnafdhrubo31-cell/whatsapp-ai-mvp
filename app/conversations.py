@@ -9,10 +9,10 @@ from datetime import datetime
 import secrets
 
 from app import models
-from app.ai.reply_engine import generate_reply, is_opt_out
+from app.ai.reply_engine import detect_intent, generate_reply, is_opt_out, normalize_bengali_digits
 from app.ai.speech import get_stt_provider
 from app.ai.vision import get_vision_provider, reply_for_image
-from app.catalog.products import SAMPLE_PRODUCTS
+from app.catalog.products import SAMPLE_PRODUCTS, find_product_by_text
 from app.config import settings
 from app.database import SessionLocal
 from app.orders.service import OrderDraft, is_cancel, is_confirm
@@ -20,18 +20,24 @@ from app.whatsapp.client import WhatsAppClient
 
 # চলমান অর্ডারের খসড়া — MVP-তে ইন-মেমরি (পরে DB/Redis-এ নেওয়া যাবে)
 ACTIVE_DRAFTS: dict[str, OrderDraft] = {}
+# অর্ডার করতে চায় কিন্তু প্রোডাক্টের নাম এখনো বলেনি — পরের মেসেজে নাম এলেই অর্ডার শুরু
+AWAITING_PRODUCT: set[str] = set()
 
 def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) -> str:
     wa_client = wa_client or WhatsAppClient()
     products = SAMPLE_PRODUCTS
+    # বাংলা সংখ্যা (০-৯) আগেই ইংরেজিতে বদলে নেওয়া — ফোন, পরিমাণ, সব যাচাইয়ে কাজ করে
+    text = normalize_bengali_digits(text or "")
 
     if is_opt_out(text):
+        AWAITING_PRODUCT.discard(wa_id)
         return "ঠিক আছে, আর ফলোআপ মেসেজ পাঠাব না। প্রয়োজনে আপনি যেকোনো সময় লিখতে পারেন।"
 
     draft = ACTIVE_DRAFTS.get(wa_id)
     if draft:
         if is_cancel(text):
             del ACTIVE_DRAFTS[wa_id]
+            AWAITING_PRODUCT.discard(wa_id)
             return "অর্ডারটি বাতিল করা হয়েছে। অন্য কিছু লাগলে জানাবেন।"
         if draft.status == "CONFIRM_PENDING":
             if is_confirm(text):
@@ -70,10 +76,24 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
         reply, _state = draft.feed(text)
         return reply
 
+    if wa_id in AWAITING_PRODUCT:
+        # অর্ডারের জন্য প্রোডাক্ট বাছাইয়ের উত্তর — নাম দিলেই চলবে (যেমন "টি-শার্ট")
+        if detect_intent(text) in ("unknown", "order"):
+            product = find_product_by_text(text, products)
+            if product:
+                AWAITING_PRODUCT.discard(wa_id)
+                ACTIVE_DRAFTS[wa_id] = OrderDraft(product)
+                return f"অবশ্যই! {product['name_bn']}-এর অর্ডার নিচ্ছি। " + ACTIVE_DRAFTS[wa_id].next_question()
+        AWAITING_PRODUCT.discard(wa_id)
+        # অন্য কিছু জানতে চাইলে (দাম/ডেলিভারি/...) — সাধারণভাবে উত্তর দেওয়া হবে
+
     result = generate_reply(text, products, settings.SHOP_NAME)
     if result["intent"] == "order" and result["product"]:
         ACTIVE_DRAFTS[wa_id] = OrderDraft(result["product"])
         return result["reply"] + " " + ACTIVE_DRAFTS[wa_id].next_question()
+    if result["intent"] == "order" and not result["product"]:
+        # প্রোডাক্টের নাম জানা নেই — পরের মেসেজে নাম এলেই অর্ডার শুরু হবে
+        AWAITING_PRODUCT.add(wa_id)
     return result["reply"]
 
 def handle_image(wa_id: str, image_bytes: bytes, filename: str = "",
