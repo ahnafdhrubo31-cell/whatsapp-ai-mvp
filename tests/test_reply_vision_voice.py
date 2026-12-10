@@ -11,6 +11,58 @@ def test_detect_intent():
     assert detect_intent("অর্ডার করতে চাই") == "order"
     assert detect_intent("মানুষের সঙ্গে কথা বলতে চাই") == "human"
 
+def test_detect_intent_list():
+    # তালিকার প্রশ্ন — "আছে" থাকলেও স্টক নয়, তালিকা
+    assert detect_intent("আপনার কাছে কি কি প্রোডাক্ট আছে?") == "list"
+    assert detect_intent("সব প্রোডাক্ট দেখাও") == "list"
+    assert detect_intent("প্রোডাক্ট লিস্ট দেন") == "list"
+    assert detect_intent("what products do you have?") == "list"
+    assert detect_intent("ক্যাটালগ দেখান") == "list"
+    # নির্দিষ্ট প্রোডাক্টের দামের প্রশ্ন এখনো price
+    assert detect_intent("পাঞ্জাবির দাম কত?") == "price"
+
+def test_list_products_reply_lists_all_with_prices():
+    # লাইভ বাগ: "কি কি প্রোডাক্ট আছে?"-তে তালিকার বদলে দাম জিজ্ঞেস করত
+    r = generate_reply("আপনার কাছে কি কি প্রোডাক্ট আছে?", SAMPLE_PRODUCTS)
+    assert r["intent"] == "list" and r["handoff"] is False
+    for p in SAMPLE_PRODUCTS:
+        assert p["name_bn"] in r["reply"]
+        assert f"{p['price']:.0f}" in r["reply"]
+    assert "কোনোটার দাম" in r["reply"]
+
+def test_list_products_other_phrasings():
+    r = generate_reply("সব প্রোডাক্ট দেখাও", SAMPLE_PRODUCTS)
+    assert r["intent"] == "list"
+    assert "সুতি পাঞ্জাবি - সাদা" in r["reply"] and "অ্যানালগ ঘড়ি" in r["reply"]
+    r = generate_reply("what products do you have?", SAMPLE_PRODUCTS)
+    assert r["intent"] == "list"
+    assert "1250" in r["reply"] and "2200" in r["reply"]
+
+def test_specific_product_price_still_not_list():
+    r = generate_reply("পাঞ্জাবির দাম কত?", SAMPLE_PRODUCTS)
+    assert r["intent"] == "price"
+    assert "1250" in r["reply"]
+    assert "এই প্রোডাক্টগুলো আছে" not in r["reply"]
+
+def test_specific_product_availability_not_full_list():
+    # "আপনাদের কাছে কি পাঞ্জাবি আছে?" — নির্দিষ্ট প্রোডাক্টের উত্তর, পুরো তালিকা নয়
+    r = generate_reply("আপনাদের কাছে কি পাঞ্জাবি আছে?", SAMPLE_PRODUCTS)
+    assert r["intent"] in ("price", "stock")
+    assert "সুতি পাঞ্জাবি" in r["reply"]
+    assert "এই প্রোডাক্টগুলো আছে" not in r["reply"]
+
+def test_handle_text_list_products_end_to_end():
+    from app.conversations import ACTIVE_DRAFTS, AWAITING_PRODUCT, handle_text
+    wa = "8801755555555"
+    ACTIVE_DRAFTS.pop(wa, None)
+    AWAITING_PRODUCT.discard(wa)
+    reply = handle_text(wa, "আপনার কাছে কি কি প্রোডাক্ট আছে?")
+    assert "সুতি পাঞ্জাবি - সাদা" in reply and "1250" in reply
+    assert "প্রিমিয়াম টি-শার্ট" in reply and "650" in reply
+    assert "অ্যানালগ ঘড়ি" in reply and "2200" in reply
+    ACTIVE_DRAFTS.pop(wa, None)
+    AWAITING_PRODUCT.discard(wa)
+
 def test_price_reply_uses_catalog_price_not_guess():
     r = generate_reply("পাঞ্জাবির দাম কত?", SAMPLE_PRODUCTS)
     assert "1250" in r["reply"] and r["product"]["sku"] == "PNJ-001"
