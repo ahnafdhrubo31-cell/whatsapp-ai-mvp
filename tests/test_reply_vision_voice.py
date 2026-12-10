@@ -38,6 +38,18 @@ def test_voice_mock_transcribes_preset_and_replies_in_text():
     reply = handle_voice("88017", b"ogg-bytes", preset_text="পাঞ্জাবির দাম কত?")
     assert "1250" in reply  # উত্তর টেক্সটে, ভয়েসে নয়
 
+def test_voice_transcript_bengali_digits_normalized():
+    # ভয়েসে বলা বাংলা সংখ্যার ফোনও চলবে — ট্রান্সক্রিপ্ট একইভাবে নরমালাইজ হয়
+    from app.conversations import ACTIVE_DRAFTS, handle_text
+    wa = "8801766666666"
+    ACTIVE_DRAFTS.pop(wa, None)
+    handle_text(wa, "পাঞ্জাবি অর্ডার করতে চাই")
+    reply = handle_voice(wa, b"ogg-bytes",
+                         preset_text="নাম: করিম\nমোবাইল: ০১৯১২৩৪৫৬৭৮\nঠিকানা: বাসা ২, ঢাকা")
+    assert "কয়টি" in reply
+    assert ACTIVE_DRAFTS[wa].data["phone"] == "01912345678"
+    ACTIVE_DRAFTS.pop(wa, None)
+
 def test_voice_unintelligible_asks_to_type():
     reply = handle_voice("88017", b"ogg-bytes", preset_text="")
     assert "টাইপ" in reply
