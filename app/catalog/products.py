@@ -21,14 +21,39 @@ def delivery_charge(address: str) -> int:
         return settings.DELIVERY_DHAKA
     return settings.DELIVERY_OUTSIDE_DHAKA
 
-def find_product_by_text(text: str, products):
-    """নাম/SKU দিয়ে প্রোডাক্ট খোঁজা — বাংলা, ইংরেজি, বাংলিশ সবই চলে।"""
+def find_products_by_text(text: str, products):
+    """নাম/SKU দিয়ে মেলা সব প্রোডাক্ট — একক খোঁজার মতোই শব্দ-মেলানো নিয়ম।
+
+    SKU দিয়ে ডুপ্লিকেট বাদ (ওয়েবসাইট সার্চ + ক্যাশ একসঙ্গে এলে একই
+    প্রোডাক্ট দুবার আসতে পারে)। ক্রম ক্যাটালগের ক্রমেই থাকে।
+    """
     t = (text or "").lower()
+    out = []
+    seen = set()
     for p in products:
+        if p.get("sku") in seen:
+            continue
         if p["sku"].lower() in t:
-            return p
+            out.append(p)
+            seen.add(p.get("sku"))
+            continue
         for key in (p["name"].lower(), p["name_bn"]):
+            hit = False
             for word in key.replace("-", " ").split():
                 if len(word) >= 3 and word in t:
-                    return p
-    return None
+                    hit = True
+                    break
+            if hit:
+                out.append(p)
+                seen.add(p.get("sku"))
+                break
+    return out
+
+
+def find_product_by_text(text: str, products):
+    """নাম/SKU দিয়ে প্রোডাক্ট খোঁজা — বাংলা, ইংরেজি, বাংলিশ সবই চলে.
+
+    প্রথম মিলটাই ফেরত যায় (অর্ডার/একক উত্তরে সেটাই লাগে)।
+    """
+    matches = find_products_by_text(text, products)
+    return matches[0] if matches else None
