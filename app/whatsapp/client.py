@@ -27,7 +27,13 @@ class WhatsAppClient:
                    "type": "text", "text": {"body": body}}
         headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
         r = httpx.post(url, json=payload, headers=headers, timeout=20)
-        r.raise_for_status()
+        try:
+            r.raise_for_status()
+        except httpx.HTTPStatusError:
+            # Meta-র আসল ভুলের বার্তা (কোড/কারণ) Render লগে দেখা যাবে —
+            # না হলে শুধু "400" দেখে কারণ বোঝা যায় না
+            print(f"[whatsapp] send failed: status={r.status_code} body={r.text[:500]}")
+            raise
         return r.json()
 
     def send_template(self, to: str, template_name: str, params: list[str] | None = None) -> dict:
