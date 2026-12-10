@@ -6,7 +6,7 @@ OPENAI_API_KEY থাকলে, ক্যাটালগ কনটেক্স�
 LLM ব্যর্থ হলে রুল ইঞ্জিনের হ্যান্ডওভার উত্তর দেওয়া হয়।
 """
 import re
-from app.catalog.products import find_product_by_text, find_products_by_text
+from app.catalog.products import find_product_by_text, top_products_by_text
 from app.config import settings
 
 # দাম/স্টকের প্রশ্নে একসঙ্গে সর্বোচ্চ কয়টা মিল দেখানো হবে
@@ -66,6 +66,24 @@ def _bn_num(n: int) -> str:
     """তালিকার নম্বর বাংলায় (১, ২, ৩...)।"""
     return "".join(_BN_NUMERALS[int(d)] for d in str(n))
 
+def _real_example_names(products, count: int = 3) -> list:
+    """আসল ক্যাটালগের (ওয়েবসাইটের) প্রোডাক্টের নাম — নমুনা কখনো নয়।
+
+    সাইট ডাউন থাকলে products নমুনা ক্যাটালগ হয় — তখন উদাহরণ দেওয়া
+    হয় না, যাতে নমুনার নাম (পাঞ্জাবি/টি-শার্ট/ঘড়ি) গ্রাহকের কাছে না যায়।
+    """
+    return [p["name_bn"] for p in products
+            if str(p.get("sku", "")).startswith("WEB-")][:count]
+
+
+def _ask_product_name(products, base: str) -> str:
+    """প্রোডাক্ট না পেলে নাম জিজ্ঞেস — আসল ক্যাটালগের উদাহরণসহ (যদি থাকে)।"""
+    examples = _real_example_names(products)
+    if examples:
+        return base + f" যেমন: {', '.join(examples)}।"
+    return base
+
+
 def format_product_list(products) -> str:
     """ক্যাটালগের সব প্রোডাক্ট নাম + আসল দামসহ তালিকা।
 
@@ -119,11 +137,14 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
         return {"reply": "আপনার অর্ডার নম্বরটি জানালে আমি সর্বশেষ অবস্থা ও ট্র্যাকিং জানিয়ে দিচ্ছি।",
                 "intent": intent, "product": None, "handoff": False}
     if intent == "greeting":
-        names = "、".join(p["name_bn"] for p in products[:3])
-        return {"reply": f"আসসালামু আলাইকুম! {shop_name}-এ স্বাগতম। দাম, স্টক বা অর্ডার — যেকোনো বিষয়ে জিজ্ঞেস করুন। যেমন: পাঞ্জাবির দাম কত?",
+        examples = _real_example_names(products, 1)
+        example_txt = f" যেমন: {examples[0]} এর দাম কত?" if examples else ""
+        return {"reply": f"আসসালামু আলাইকুম! {shop_name}-এ স্বাগতম। দাম, স্টক বা অর্ডার — যেকোনো বিষয়ে জিজ্ঞেস করুন।{example_txt}",
                 "intent": intent, "product": None, "handoff": False}
     if intent in ("price", "stock"):
-        matches = find_products_by_text(text, products)
+        # শুধু সেরা স্কোরের মিলগুলোই — 'Prestige' মিললেই স্লাইসার আসবে না,
+        # কুকার চাইলে কুকারই আসবে; একই স্কোরে সবাই তালিকায় আসে
+        matches = top_products_by_text(text, products)
         if len(matches) > 1:
             # একই নামে অনেক প্রোডাক্ট (যেমন অনেক রকম মধু) — সবগুলোর তালিকা,
             # শুধু প্রথমটা বললে গ্রাহক বাকিগুলো জানতেই পারে না
@@ -136,7 +157,8 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
             variants_txt = f" সাইজ/কালার: {product['variants']}।" if product.get("variants") else ""
             return {"reply": f"{product['name_bn']} ({product['name']}) — দাম {product['price']:.0f} টাকা। {stock_txt} ({product['stock']}টি)।{variants_txt} অর্ডার করতে চাইলে 'অর্ডার করতে চাই' লিখুন।",
                     "intent": intent, "product": product, "handoff": False}
-        return {"reply": "কোন প্রোডাক্টের দাম জানতে চাইছেন, নামটি একটু লিখবেন? যেমন: পাঞ্জাবি, টি-শার্ট, ঘড়ি।",
+        return {"reply": _ask_product_name(
+                    products, "কোন প্রোডাক্টের দাম জানতে চাইছেন, নামটি একটু লিখবেন?"),
                 "intent": intent, "product": None, "handoff": False}
     if intent == "delivery":
         return {"reply": "ডেলিভারি চার্জ ঢাকার ভেতরে ৬০ টাকা, ঢাকার বাইরে ১২০ টাকা। ক্যাশ অন ডেলিভারি (COD) আছে। ঢাকার ভেতরে ১-২ দিন, বাইরে ২-৩ দিন লাগে।",
@@ -145,7 +167,8 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
         return {"reply": f"অবশ্যই! {product['name_bn']}-এর অর্ডার নিচ্ছি।",
                 "intent": intent, "product": product, "handoff": False}
     if intent == "order":
-        return {"reply": "কোন প্রোডাক্টটি অর্ডার করতে চান, নামটি লিখুন। যেমন: পাঞ্জাবি, টি-শার্ট।",
+        return {"reply": _ask_product_name(
+                    products, "কোন প্রোডাক্টটি অর্ডার করতে চান, নামটি লিখুন।"),
                 "intent": intent, "product": None, "handoff": False}
     # অজানা / খোলা প্রশ্ন: কী থাকলে LLM, না থাকলে বা ব্যর্থ হলে হ্যান্ডওভার
     if settings.OPENAI_API_KEY:
