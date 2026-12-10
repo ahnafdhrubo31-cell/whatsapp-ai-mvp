@@ -84,7 +84,12 @@ async def receive_webhook(request: Request):
                 reply = handle_incoming(wa_id, "audio", media_bytes=b"")
             else:
                 reply = "দুঃখিত, এই ধরনের মেসেজ এখনো সাপোর্ট করা হয় না। টেক্সট, ছবি বা ভয়েস পাঠান।"
-            wa.send_text(wa_id, reply)
+            # উত্তর পাঠানো ব্যর্থ হলেও webhook 200 দেবে — না হলে Meta একই
+            # মেসেজ ৫ বার পাঠিয়ে লগ ভরে ফেলে; ভুলটা উপরে লগে থাকবে
+            try:
+                wa.send_text(wa_id, reply)
+            except Exception as e:
+                print(f"[webhook] reply failed for {wa_id}: {e}")
             # আগ্রহী কাস্টমার চিহ্নিত করা — ফলোআপের জন্য (DB-তে FollowUp রো)
             _track_interest(wa_id, reply)
     except (KeyError, IndexError, TypeError):
