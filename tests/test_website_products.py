@@ -203,3 +203,63 @@ def test_website_product_without_variants_reply_is_clean(monkeypatch, _clean_con
     reply = handle_text(_clean_conversation, "মধুর দাম কত?")
     assert "সাইজ/কালার" not in reply  # ভ্যারিয়েন্ট নেই — খালি লাইন দেখাবে না
     assert "1650" in reply
+
+
+HONEY3_JSON = HONEY_JSON + [
+    {"id": 255, "name": "খাঁটি সরিষা ফুলের মধু- ৫০০গ্রাম", "brand": None,
+     "category": "Original Organic Honey", "price": 450, "mrp": 600,
+     "stock": 500, "in_stock": True},
+]
+
+_BN_NUMS = ["১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "১০"]
+
+
+def _many_honeys(n):
+    return [
+        {"id": 300 + i, "name": f"খাঁটি ফুলের মধু {_BN_NUMS[i]} নম্বর",
+         "brand": None, "category": "Original Organic Honey",
+         "price": 100 * (i + 1), "mrp": 100 * (i + 1) + 50,
+         "stock": 10 * (i + 1), "in_stock": True}
+        for i in range(n)
+    ]
+
+
+def test_price_question_lists_all_matching_honeys(monkeypatch, _clean_conversation):
+    # লাইভ বাগ: "মধুর দাম কত?"-তে শুধু প্রথম মধুটার উত্তর আসত, বাকিগুলো নয়
+    monkeypatch.setattr(website_catalog, "http_get", _fake_get(HONEY3_JSON))
+    reply = handle_text(_clean_conversation, "মধুর দাম কত?")
+    for name, price in [("খাঁটি সুন্দরবনের মধু", "1650"),
+                        ("খাঁটি লিচু ফুলের মধু", "750"),
+                        ("খাঁটি সরিষা ফুলের মধু", "450")]:
+        assert name in reply and price in reply
+    assert "কোনটা চান" in reply
+
+
+def test_single_match_price_reply_unchanged(monkeypatch, _clean_conversation):
+    # একটাই মিল — আগের একক উত্তরই থাকবে, তালিকা নয়
+    monkeypatch.setattr(website_catalog, "http_get", _fake_get(HONEY_JSON[:1]))
+    reply = handle_text(_clean_conversation, "মধুর দাম কত?")
+    assert "খাঁটি সুন্দরবনের মধু" in reply and "1650" in reply
+    assert "অর্ডার করতে চাইলে" in reply
+    assert "কোনটা চান" not in reply
+
+
+def test_more_than_eight_matches_caps_at_eight(monkeypatch, _clean_conversation):
+    monkeypatch.setattr(website_catalog, "http_get", _fake_get(_many_honeys(10)))
+    reply = handle_text(_clean_conversation, "মধুর দাম কত?")
+    for i in range(8):
+        assert f"খাঁটি ফুলের মধু {_BN_NUMS[i]} নম্বর" in reply
+    assert "খাঁটি ফুলের মধু ৯ নম্বর" not in reply
+    assert "খাঁটি ফুলের মধু ১০ নম্বর" not in reply
+    assert "আরও" in reply  # বাকি আছে — সাইজ/ধরন জানতে বলা হয়
+    assert "১কেজি" in reply
+
+
+def test_stock_question_lists_all_matches(monkeypatch, _clean_conversation):
+    monkeypatch.setattr(website_catalog, "http_get", _fake_get(HONEY3_JSON))
+    reply = handle_text(_clean_conversation, "মধু আছে?")
+    assert "খাঁটি সুন্দরবনের মধু" in reply
+    assert "খাঁটি লিচু ফুলের মধু" in reply
+    assert "খাঁটি সরিষা ফুলের মধু" in reply
+    assert "স্টকে" in reply
+    assert "কোনটা চান" in reply
