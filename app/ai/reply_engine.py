@@ -9,6 +9,13 @@ import re
 from app.catalog.products import find_product_by_text
 from app.config import settings
 
+# বাংলা সংখ্যা -> ইংরেজি সংখ্যা (গ্রাহক ফোন/পরিমাণ বাংলায় লিখলেও চলবে)
+BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+
+def normalize_bengali_digits(text: str) -> str:
+    """বাংলা সংখ্যা (০-৯) ইংরেজি সংখ্যায় (0-9) বদলে দেওয়া।"""
+    return (text or "").translate(BN_DIGITS)
+
 GREETINGS = ("hi", "hello", "hey", "সালাম", "আসসালামু", "হ্যালো", "হাই")
 ORDER_WORDS = ("অর্ডার", "order", "কিনতে চাই", "নিতে চাই", "kinte chai", "nite chai")
 PRICE_WORDS = ("দাম", "price", "কত", "koto", "dam", "প্রাইস")
@@ -67,7 +74,7 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
         return {"reply": "ডেলিভারি চার্জ ঢাকার ভেতরে ৬০ টাকা, ঢাকার বাইরে ১২০ টাকা। ক্যাশ অন ডেলিভারি (COD) আছে। ঢাকার ভেতরে ১-২ দিন, বাইরে ২-৩ দিন লাগে।",
                 "intent": intent, "product": None, "handoff": False}
     if intent == "order" and product:
-        return {"reply": f"অবশ্যই! {product['name_bn']}-এর অর্ডার নিচ্ছি। প্রথমে আপনার নামটি লিখুন।",
+        return {"reply": f"অবশ্যই! {product['name_bn']}-এর অর্ডার নিচ্ছি।",
                 "intent": intent, "product": product, "handoff": False}
     if intent == "order":
         return {"reply": "কোন প্রোডাক্টটি অর্ডার করতে চান, নামটি লিখুন। যেমন: পাঞ্জাবি, টি-শার্ট।",
@@ -115,6 +122,7 @@ def _llm_system_prompt(shop_name: str) -> str:
     return SYSTEM_PROMPT_TEMPLATE.format(shop=shop_name)
 
 def extract_phone(text: str):
-    """বাংলাদেশি মোবাইল: 01XXXXXXXXX (১১ ডিজিট)।"""
-    m = re.search(r"(?:\+?88)?01[3-9]\d{8}", (text or "").replace(" ", "").replace("-", ""))
+    """বাংলাদেশি মোবাইল: 01XXXXXXXXX (১১ ডিজিট)। বাংলা সংখ্যাতেও চলে।"""
+    t = normalize_bengali_digits(text or "").replace(" ", "").replace("-", "")
+    m = re.search(r"(?:\+?88)?01[3-9]\d{8}", t)
     return m.group(0)[-11:] if m else None
