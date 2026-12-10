@@ -103,7 +103,9 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
                 "intent": intent, "product": None, "handoff": False}
     if intent in ("price", "stock") and product:
         stock_txt = "স্টকে আছে" if product["stock"] > 0 else "এই মুহূর্তে স্টক শেষ"
-        return {"reply": f"{product['name_bn']} ({product['name']}) — দাম {product['price']:.0f} টাকা। {stock_txt} ({product['stock']}টি)। সাইজ/কালার: {product['variants']}। অর্ডার করতে চাইলে 'অর্ডার করতে চাই' লিখুন।",
+        # ওয়েবসাইটের প্রোডাক্টে সাইজ/কালার থাকে না — খালি থাকলে লাইনটাই বাদ
+        variants_txt = f" সাইজ/কালার: {product['variants']}।" if product.get("variants") else ""
+        return {"reply": f"{product['name_bn']} ({product['name']}) — দাম {product['price']:.0f} টাকা। {stock_txt} ({product['stock']}টি)।{variants_txt} অর্ডার করতে চাইলে 'অর্ডার করতে চাই' লিখুন।",
                 "intent": intent, "product": product, "handoff": False}
     if intent in ("price", "stock") and not product:
         return {"reply": "কোন প্রোডাক্টের দাম জানতে চাইছেন, নামটি একটু লিখবেন? যেমন: পাঞ্জাবি, টি-শার্ট, ঘড়ি।",
