@@ -6,8 +6,11 @@ OPENAI_API_KEY থাকলে, ক্যাটালগ কনটেক্স�
 LLM ব্যর্থ হলে রুল ইঞ্জিনের হ্যান্ডওভার উত্তর দেওয়া হয়।
 """
 import re
-from app.catalog.products import find_product_by_text
+from app.catalog.products import find_product_by_text, find_products_by_text
 from app.config import settings
+
+# দাম/স্টকের প্রশ্নে একসঙ্গে সর্বোচ্চ কয়টা মিল দেখানো হবে
+MAX_MATCHES_LISTED = 8
 
 # বাংলা সংখ্যা -> ইংরেজি সংখ্যা (গ্রাহক ফোন/পরিমাণ বাংলায় লিখলেও চলবে)
 BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
@@ -78,6 +81,24 @@ def format_product_list(products) -> str:
     lines.append("কোনোটার দাম বা বিস্তারিত জানতে চাইলে নামটা লিখুন।")
     return "\n".join(lines)
 
+def format_matches_list(matches) -> str:
+    """দাম/স্টকের প্রশ্নে মিলে যাওয়া প্রোডাক্টগুলোর ছোট তালিকা।
+
+    প্রতিটা লাইনে নাম — দাম — স্টক। ৮টার বেশি মিললে প্রথম ৮টা দেখিয়ে
+    বাকিগুলোর জন্য সাইজ/ধরন জানতে বলা হয়, যাতে গ্রাহক বেছে নিতে পারে।
+    """
+    shown = matches[:MAX_MATCHES_LISTED]
+    lines = ["এই প্রোডাক্টগুলো আছে:"]
+    for i, p in enumerate(shown, 1):
+        stock_txt = f"স্টকে {p['stock']}টি" if p["stock"] > 0 else "স্টক শেষ"
+        lines.append(f"{_bn_num(i)}. {p['name_bn']} — {p['price']:.0f} টাকা ({stock_txt})")
+    if len(matches) > MAX_MATCHES_LISTED:
+        lines.append(
+            f"আরও {_bn_num(len(matches) - MAX_MATCHES_LISTED)}টি আছে। "
+            "সাইজ বা ধরনটা জানালে (যেমন ১কেজি, ৫০০গ্রাম) সেগুলোর দামও জানিয়ে দেবো।")
+    lines.append("কোনটা চান, নামটা লিখুন।")
+    return "\n".join(lines)
+
 def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ") -> dict:
     """রিটার্ন: {"reply": str, "intent": str, "product": dict|None, "handoff": bool}"""
     intent = detect_intent(text)
@@ -101,13 +122,20 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
         names = "、".join(p["name_bn"] for p in products[:3])
         return {"reply": f"আসসালামু আলাইকুম! {shop_name}-এ স্বাগতম। দাম, স্টক বা অর্ডার — যেকোনো বিষয়ে জিজ্ঞেস করুন। যেমন: পাঞ্জাবির দাম কত?",
                 "intent": intent, "product": None, "handoff": False}
-    if intent in ("price", "stock") and product:
-        stock_txt = "স্টকে আছে" if product["stock"] > 0 else "এই মুহূর্তে স্টক শেষ"
-        # ওয়েবসাইটের প্রোডাক্টে সাইজ/কালার থাকে না — খালি থাকলে লাইনটাই বাদ
-        variants_txt = f" সাইজ/কালার: {product['variants']}।" if product.get("variants") else ""
-        return {"reply": f"{product['name_bn']} ({product['name']}) — দাম {product['price']:.0f} টাকা। {stock_txt} ({product['stock']}টি)।{variants_txt} অর্ডার করতে চাইলে 'অর্ডার করতে চাই' লিখুন।",
-                "intent": intent, "product": product, "handoff": False}
-    if intent in ("price", "stock") and not product:
+    if intent in ("price", "stock"):
+        matches = find_products_by_text(text, products)
+        if len(matches) > 1:
+            # একই নামে অনেক প্রোডাক্ট (যেমন অনেক রকম মধু) — সবগুলোর তালিকা,
+            # শুধু প্রথমটা বললে গ্রাহক বাকিগুলো জানতেই পারে না
+            return {"reply": format_matches_list(matches),
+                    "intent": intent, "product": matches[0], "handoff": False}
+        if matches:
+            product = matches[0]
+            stock_txt = "স্টকে আছে" if product["stock"] > 0 else "এই মুহূর্তে স্টক শেষ"
+            # ওয়েবসাইটের প্রোডাক্টে সাইজ/কালার থাকে না — খালি থাকলে লাইনটাই বাদ
+            variants_txt = f" সাইজ/কালার: {product['variants']}।" if product.get("variants") else ""
+            return {"reply": f"{product['name_bn']} ({product['name']}) — দাম {product['price']:.0f} টাকা। {stock_txt} ({product['stock']}টি)।{variants_txt} অর্ডার করতে চাইলে 'অর্ডার করতে চাই' লিখুন।",
+                    "intent": intent, "product": product, "handoff": False}
         return {"reply": "কোন প্রোডাক্টের দাম জানতে চাইছেন, নামটি একটু লিখবেন? যেমন: পাঞ্জাবি, টি-শার্ট, ঘড়ি।",
                 "intent": intent, "product": None, "handoff": False}
     if intent == "delivery":
