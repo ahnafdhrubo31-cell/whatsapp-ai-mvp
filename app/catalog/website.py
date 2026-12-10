@@ -11,7 +11,7 @@ import time
 
 import httpx
 
-from app.catalog.products import SAMPLE_PRODUCTS
+from app.catalog.products import QUERY_STOP_WORDS, SAMPLE_PRODUCTS
 from app.config import settings
 
 CACHE_TTL_SECONDS = 300  # ৫ মিনিট
@@ -22,14 +22,8 @@ http_get = httpx.get
 _cache: dict[str, tuple[float, list]] = {}
 
 # দাম/স্টক/অর্ডারের প্রশ্নে প্রোডাক্টের নাম ছাড়া বাকি শব্দ —
-# ওয়েবসাইটে খোঁজার সময় এগুলো বাদ যায়
-_STOP_WORDS = frozenset({
-    "দাম", "কত", "price", "dam", "koto", "প্রাইস",
-    "স্টক", "stock", "আছে", "ase", "available",
-    "অর্ডার", "order", "করতে", "চাই", "কিনতে", "নিতে", "kinte", "chai",
-    "কি", "কী", "আপনাদের", "কাছে", "তোমাদের", "আমাদের", "দেন", "দেখাও",
-    "এর", "এটা", "ওটা", "কোন", "কোনো", "টা", "টি",
-})
+# ওয়েবসাইটে খোঁজার সময় এগুলো বাদ যায় (products.py-এর QUERY_STOP_WORDS)
+_STOP_WORDS = QUERY_STOP_WORDS
 
 
 def map_website_product(item: dict) -> dict | None:
@@ -110,43 +104,62 @@ def get_products() -> list:
     return list(SAMPLE_PRODUCTS)
 
 
-def _search_queries(text: str) -> list:
-    """মেসেজ থেকে খোঁজার শব্দ — দাম/স্টক/অর্ডারের শব্দ বাদ, ৩ অক্ষরের কম নয়।
+def _search_queries(text: str) -> tuple:
+    """মেসেজ থেকে খোঁজার শব্দ — মূল শব্দ আগে, তারপর স্টেম।
 
-    বাংলা সম্বন্ধ পদ মেলাতে শেষ অক্ষর বাদ দেওয়া রূপটাও চেষ্টা করা হয়
-    (যেমন 'মধুর' -> 'মধু')। সর্বোচ্চ ৪টি খোঁজ।
+    মূল শব্দগুলো আগে চেষ্টা করা হয় (সবগুলো দিয়ে খুঁজে ফল এক করা হয়);
+    মূল শব্দে কিছু না পেলে স্টেম দিয়ে (যেমন 'মধুর' -> 'মধু') চেষ্টা
+    করা হয়। আগে স্টেমও একই তালিকায় থাকায় আসল শব্দের জায়গা খেয়ে
+    ফেলত ('Prestige multinational mini cooker'-তে 'mini'/'cooker'
+    কখনো চেষ্টাই হতো না) — এখন আর তা হয় না।
     """
     words = re.split(r"[^\w\u0980-\u09FF]+", text or "")
-    out: list[str] = []
+    base: list[str] = []
+    stems: list[str] = []
     for w in words:
-        if len(w) < 3 or w.lower() in _STOP_WORDS or w in out:
+        if len(w) < 3 or w.lower() in _STOP_WORDS or w in base:
             continue
-        out.append(w)
+        base.append(w)
         if len(w) >= 4:
             stem = w[:-1]
-            if len(stem) >= 3 and stem not in out:
-                out.append(stem)
-    return out[:4]
+            if len(stem) >= 3 and stem not in base and stem not in stems:
+                stems.append(stem)
+    return base[:4], stems[:4]
 
 
 def search_website_products(text: str) -> list:
-    """ক্যাশের প্রথম ১০টার বাইরের প্রোডাক্ট খোঁজা — মেসেজের শব্দ দিয়ে q সার্চ।
+    """ক্যাশের প্রথম ১০টার বাইরের প্রোডাক্ট খোঁজা — মেসেজের কয়েকটি শব্দ দিয়ে q সার্চ।
 
-    কিছু না পেলে খালি তালিকা। q-এর উত্তরও ৫ মিনিট ক্যাশে থাকে।
+    একটাই শব্দে ভরসা করা যায় না (?q=cooker খালি আসে, যদিও কুকার আছে) —
+    তাই মূল শব্দগুলো দিয়ে একে একে খুঁজে সব ফল একসঙ্গে করে ডুপ্লিকেট
+    (একই SKU) বাদ দেওয়া হয়। মূল শব্দে কিছু না পেলে স্টেম দিয়ে চেষ্টা
+    করা হয়। কিছু না পেলে খালি তালিকা। q-এর উত্তরও ৫ মিনিট ক্যাশে থাকে।
     """
-    for q in _search_queries(text):
+    words, stems = _search_queries(text)
+    found = _search_with_words(words)
+    if not found:
+        found = _search_with_words(stems)
+    return found
+
+
+def _search_with_words(queries) -> list:
+    """কয়েকটি q শব্দ দিয়ে খুঁজে সব ফল এক করা — ডুপ্লিকেট বাদ।"""
+    out: list = []
+    seen: set = set()
+    for q in queries:
         key = f"q:{q}"
         now = time.monotonic()
         hit = _cache.get(key)
         if hit and now - hit[0] < CACHE_TTL_SECONDS:
-            if hit[1]:
-                return list(hit[1])
-            continue
-        items = fetch_website_products(q)
-        _cache[key] = (now, items)
-        if items:
-            return list(items)
-    return []
+            items = hit[1]
+        else:
+            items = fetch_website_products(q)
+            _cache[key] = (now, items)
+        for p in items:
+            if p.get("sku") not in seen:
+                seen.add(p.get("sku"))
+                out.append(p)
+    return out
 
 
 def clear_website_cache() -> None:
