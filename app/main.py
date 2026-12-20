@@ -12,14 +12,15 @@ from app import models
 from app.catalog.products import SAMPLE_PRODUCTS
 from app.config import settings
 from app.conversations import handle_incoming
-from app.dashboard.page import dashboard_response
 from app.dashboard.router import router as dashboard_router
+from app.dashboard.web import router as saas_router
 from app.database import SessionLocal, init_db
 from app.followup.scheduler import schedule_first
 from app.whatsapp.client import OUTBOX, WhatsAppClient
 
 app = FastAPI(title="WhatsApp AI Auto-Reply MVP", version="0.1.0")
 app.include_router(dashboard_router)
+app.include_router(saas_router)
 
 init_db()
 
@@ -42,12 +43,8 @@ seed_products()
 def root():
     return {"service": "whatsapp-ai-mvp", "version": "0.1.0",
             "mock_mode": settings.mock_mode, "shop": settings.SHOP_NAME,
-            "channel": "whatsapp-only (trial 1 month)"}
-
-@app.get("/dashboard")
-def dashboard_page():
-    """সুন্দর বাংলা ড্যাশবোর্ড পেজ।"""
-    return dashboard_response()
+            "channel": "whatsapp-only (trial 1 month)",
+            "dashboard": "/dashboard", "register": "/register", "login": "/login"}
 
 @app.get("/health")
 def health():
@@ -75,16 +72,21 @@ async def receive_webhook(request: Request):
                 continue  # Meta retry — এই মেসেজের উত্তর আগেই গেছে
             wa_id = m.get("from", "")
             mtype = m.get("type", "text")
+            incoming_text = ""
             if mtype == "text":
-                reply = handle_incoming(wa_id, "text", body=m.get("text", {}).get("body", ""))
+                incoming_text = m.get("text", {}).get("body", "")
+                reply = handle_incoming(wa_id, "text", body=incoming_text)
             elif mtype == "image":
+                incoming_text = "[ছবি] " + m.get("image", {}).get("caption", "")
                 # আসল পথে: wa.download_media(m['image']['id']) -> vision
                 reply = handle_incoming(wa_id, "image", media_bytes=b"",
                                         filename=m.get("image", {}).get("caption", "product.jpg"))
             elif mtype in ("audio", "voice"):
+                incoming_text = "[ভয়েস মেসেজ]"
                 # আসল পথে: অডিও ডাউনলোড -> STT -> টেক্সট; উত্তর টেক্সটে
                 reply = handle_incoming(wa_id, "audio", media_bytes=b"")
             else:
+                incoming_text = f"[{mtype}]"
                 reply = "দুঃখিত, এই ধরনের মেসেজ এখনো সাপোর্ট করা হয় না। টেক্সট, ছবি বা ভয়েস পাঠান।"
             # উত্তর পাঠানো ব্যর্থ হলেও webhook 200 দেবে — না হলে Meta একই
             # মেসেজ ৫ বার পাঠিয়ে লগ ভরে ফেলে; ভুলটা উপরে লগে থাকবে
@@ -92,6 +94,9 @@ async def receive_webhook(request: Request):
                 wa.send_text(wa_id, reply)
             except Exception as e:
                 print(f"[webhook] reply failed for {wa_id}: {e}")
+            # ড্যাশবোর্ডে কথোপকথন দেখানোর জন্য মেসেজ সেভ (default shop)
+            _log_conversation(wa_id, mtype, incoming_text, reply,
+                              m.get("id", ""))
             # আগ্রহী কাস্টমার চিহ্নিত করা — ফলোআপের জন্য (DB-তে FollowUp রো)
             _track_interest(wa_id, reply)
     except (KeyError, IndexError, TypeError):
@@ -122,6 +127,37 @@ def _claim_message(message_id: str) -> bool:
     except Exception:
         db.rollback()
         return True  # DB সমস্যায় উত্তর আটকানো যাবে না; in-memory dedupe আছে
+    finally:
+        db.close()
+
+
+def _log_conversation(wa_id: str, msg_type: str, incoming: str,
+                      reply: str, wa_message_id: str = ""):
+    """কথোপকথন DB-তে রাখা — ড্যাশবোর্ডে দেখানোর জন্য।
+
+    ব্যর্থ হলে চুপচাপ বাদ — বটের উত্তর কখনো আটকাবে না।
+    বট আপাতত default shop (id 1)-এর; multi-tenant রাউটিং পরে।
+    """
+    db = SessionLocal()
+    try:
+        conv = (db.query(models.Conversation)
+                .filter(models.Conversation.shop_id == 1,
+                        models.Conversation.customer_wa_id == wa_id,
+                        models.Conversation.status != "closed")
+                .order_by(models.Conversation.id.desc()).first())
+        if not conv:
+            conv = models.Conversation(shop_id=1, customer_wa_id=wa_id)
+            db.add(conv)
+            db.flush()
+        db.add(models.Message(conversation_id=conv.id, direction="in",
+                              msg_type=msg_type, body=incoming,
+                              wa_message_id=wa_message_id))
+        db.add(models.Message(conversation_id=conv.id, direction="out",
+                              msg_type="text", body=reply))
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        print(f"[webhook] conversation log failed for {wa_id}: {e}")
     finally:
         db.close()
 
