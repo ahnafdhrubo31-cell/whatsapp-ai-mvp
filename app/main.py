@@ -51,7 +51,7 @@ def dashboard_page():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "mock_mode": settings.mock_mode, "time": datetime.utcnow().isoformat()}
+    return {"ok": True, "mock_mode": settings.mock_mode, "ai_provider": settings.ai_provider, "time": datetime.utcnow().isoformat()}
 
 # ---- WhatsApp Webhook যাচাই (Meta-র নিয়ম) ----
 @app.get("/webhook/whatsapp")

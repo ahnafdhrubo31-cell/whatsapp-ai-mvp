@@ -82,6 +82,11 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
         # অর্ডারের জন্য প্রোডাক্ট বাছাইয়ের উত্তর — নাম দিলেই চলবে (যেমন "টি-শার্ট")
         if detect_intent(text) in ("unknown", "order"):
             product = find_product_by_text(text, products)
+            if not product:
+                # তালিকার নাম ক্যাশের প্রথম ১০টায় না থাকলেও ওয়েবসাইটে খুঁজে অর্ডার শুরু
+                searched = website_catalog.search_website_products(text)
+                if searched:
+                    product = find_product_by_text(text, searched) or searched[0]
             if product:
                 AWAITING_PRODUCT.discard(wa_id)
                 ACTIVE_DRAFTS[wa_id] = OrderDraft(product)
@@ -116,7 +121,9 @@ def handle_image(wa_id: str, image_bytes: bytes, filename: str = "",
                  wa_client: WhatsAppClient | None = None) -> str:
     # কী থাকলে আসল Vision, না থাকলে Mock (ফাইলের নামে মেলায়)
     provider = get_vision_provider(api_key=settings.OPENAI_API_KEY,
-                                   model=settings.VISION_MODEL)
+                                   model=settings.VISION_MODEL,
+                                   gemini_key=settings.GEMINI_API_KEY,
+                                   gemini_model=settings.GEMINI_MODEL)
     result = provider.match(image_bytes, filename)
     return reply_for_image(result, SAMPLE_PRODUCTS)
 
@@ -126,7 +133,9 @@ def handle_voice(wa_id: str, audio_bytes: bytes, filename: str = "",
     # কী থাকলে আসল Whisper, না থাকলে Mock (preset_text থাকলে সেটাই)
     provider = get_stt_provider(api_key=settings.OPENAI_API_KEY,
                                 preset_text=preset_text,
-                                model=settings.STT_MODEL)
+                                model=settings.STT_MODEL,
+                                gemini_key=settings.GEMINI_API_KEY,
+                                gemini_model=settings.GEMINI_MODEL)
     transcript = provider.transcribe(audio_bytes, filename)
     if not transcript.ok or not transcript.text.strip():
         return ("আপনার ভয়েসটি স্পষ্ট শোনা যায়নি। অনুগ্রহ করে আবার বলবেন, "
