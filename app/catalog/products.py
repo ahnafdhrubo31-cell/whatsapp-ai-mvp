@@ -6,15 +6,15 @@ from app.config import settings
 
 SAMPLE_PRODUCTS = [
     {"sku": "PNJ-001", "name": "Cotton Panjabi - White", "name_bn": "সুতি পাঞ্জাবি - সাদা",
-     "price": 1250, "stock": 24, "variants": "M,L,XL | সাদা,নীল"},
+     "price": 1250, "stock": 24, "stock_known": True, "variants": "M,L,XL | সাদা,নীল"},
     {"sku": "SHR-002", "name": "Premium T-Shirt", "name_bn": "প্রিমিয়াম টি-শার্ট",
-     "price": 650, "stock": 40, "variants": "M,L,XL | কালো,সাদা,লাল"},
+     "price": 650, "stock": 40, "stock_known": True, "variants": "M,L,XL | কালো,সাদা,লাল"},
     {"sku": "SHOE-003", "name": "Casual Sneakers", "name_bn": "ক্যাজুয়াল স্নিকার্স",
-     "price": 1850, "stock": 12, "variants": "40,41,42,43 | সাদা,কালো"},
+     "price": 1850, "stock": 12, "stock_known": True, "variants": "40,41,42,43 | সাদা,কালো"},
     {"sku": "BG-004", "name": "Leather Handbag", "name_bn": "লেদার হ্যান্ডব্যাগ",
-     "price": 1450, "stock": 8, "variants": "বাদামি,কালো"},
+     "price": 1450, "stock": 8, "stock_known": True, "variants": "বাদামি,কালো"},
     {"sku": "WCH-005", "name": "Analog Watch", "name_bn": "অ্যানালগ ঘড়ি",
-     "price": 2200, "stock": 15, "variants": "সিলভার,গোল্ড"},
+     "price": 2200, "stock": 15, "stock_known": True, "variants": "সিলভার,গোল্ড"},
 ]
 
 def delivery_charge(address: str) -> int:
@@ -38,19 +38,34 @@ _BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 _WORD_SPLIT = re.compile(r"[^\w\u0980-\u09FF]+")
 
 
+# ওষুধের ধরন/একক — এগুলো মিললেই পণ্য ধরা যাবে না (maxpro চাইলে
+# শুধু 20mg/tab মিলিয়ে Acifix আসত); শক্তির সংখ্যাটা আলাদা বোনাস পায়
+FORM_WORDS = frozenset({
+    "tab", "tablet", "cap", "capsule", "syp", "syrup", "susp", "suspension",
+    "mg", "ml", "gm", "g", "mcg", "iu", "oint", "cream", "crm", "drops",
+    "injection", "inj", "pcs", "pack",
+})
+_TOKEN_RE = re.compile(r"[a-z\u0980-\u09FF]+|\d+(?:\.\d+)?")
+
+
+def _tokens(text: str) -> list:
+    """শব্দ+সংখ্যা আলাদা টোকেন — '20mg' -> ['20','mg'], '১কেজি' -> ['1','কেজি']।"""
+    return _TOKEN_RE.findall((text or "").translate(_BN_DIGITS).lower())
+
+
 def extract_query_words(text: str) -> list:
-    """মেসেজ থেকে খোঁজার শব্দ — ছোট/অপ্রাসঙ্গিক শব্দ বাদ, ক্রম ঠিক থাকে।"""
-    words = _WORD_SPLIT.split((text or "").translate(_BN_DIGITS).lower())
+    """মেসেজ থেকে খোঁজার শব্দ — ছোট/অপ্রাসঙ্গিক/ধরনের শব্দ বাদ।"""
     out = []
-    for w in words:
-        if len(w) < 3 or w in QUERY_STOP_WORDS or w in out:
+    for w in _tokens(text):
+        if w in QUERY_STOP_WORDS or w in FORM_WORDS or w in out:
+            continue
+        if len(w) < 3 and not w[0].isdigit():
             continue
         out.append(w)
     return out
 
 
 def _product_text(product) -> str:
-    """মেলানোর জন্য প্রোডাক্টের সব নাম — ছোট হাতের, একটাই স্ট্রিং।"""
     parts = [product.get("sku") or "", product.get("name") or "",
              product.get("name_bn") or "", product.get("brand") or "",
              product.get("category") or ""]
@@ -58,59 +73,76 @@ def _product_text(product) -> str:
 
 
 def _product_tokens(product_text: str) -> list:
-    return [w for w in _WORD_SPLIT.split(product_text) if len(w) >= 3]
+    return _tokens(product_text)
 
 
-def _word_matches(query_word: str, product_text: str, product_tokens) -> bool:
-    """একটা খোঁজার শব্দ প্রোডাক্টের সঙ্গে মেলে কি না।
+def _match_quality(query_word: str, product_tokens) -> float:
+    """শব্দ-সীমানা মিলের মান — নামের ভেতরে লুকানো মিল (napa in anapril) 0।
 
-    মেলে যদি: শব্দটা (বা তার স্টেম, যেমন 'মধুর'->'মধু') প্রোডাক্টের
-    নামে থাকে; অথবা প্রোডাক্টের নামের একটা শব্দ খোঁজার শব্দের ভেতরে
-    থাকে (নামের 'multi' খোঁজার 'multinational'-এর ভেতরে)।
+    exact টোকেন 3, স্টেম/বহুবচন 2.5, টোকেনের শুরুতে মিল 2,
+    খোঁজার শব্দের শুরুতে প্রোডাক্টের শব্দ (multinational/multi) 1।
     """
-    if query_word in product_text:
-        return True
-    if len(query_word) >= 4 and query_word[:-1] in product_text:
-        return True
-    return any(tok in query_word for tok in product_tokens)
+    if query_word in product_tokens:
+        return 3.0
+    if query_word[0].isdigit():
+        return 0.0
+    for tok in product_tokens:
+        if tok[0].isdigit():
+            continue
+        # বাংলা স্টেম: মধুর -> মধু; ইংরেজি বহুবচন: cookers/cooker
+        if len(query_word) >= 4 and query_word[:-1] == tok:
+            return 2.5
+        if len(tok) >= 4 and tok[:-1] == query_word:
+            return 2.5
+        if len(query_word) >= 4 and tok.startswith(query_word):
+            return 2.0
+    for tok in product_tokens:
+        if len(tok) >= 4 and query_word.startswith(tok) and len(query_word) > len(tok):
+            return 1.0
+    return 0.0
 
 
 def _ranked_with_scores(text: str, products):
-    """মেলা প্রোডাক্ট স্কোরসহ, সেরা মিল আগে।
+    """মেলা প্রোডাক্ট স্কোরসহ — ব্র্যান্ড শব্দে শক্ত মিল ছাড়া কেউ আসবে না।
 
-    স্কোর (কয়টা শব্দ মিলেছে, মিলে যাওয়া শব্দগুলোর বিরলতা):
-    বেশি শব্দ মিললে আগে; সমান হলে বিরল/নির্দিষ্ট শব্দে
-    (যেমন 'grinder', 'cooker') মিললে আগে — 'prestige'/'electric'-এর
-    মতো সাধারণ শব্দ অনেক প্রোডাক্টেই থাকে, তাই ওগুলোর ওজন কম।
-    সমান স্কোরে ক্যাটালগের ক্রমই থাকে। একটাও শব্দ না মিললে বাদ।
+    নিয়ম: অক্ষরের (ব্র্যান্ড) শব্দ থাকলে অন্তত একটায় শব্দ-সীমানা মিল
+    লাগবে; শুধু শক্তির সংখ্যা (20) বা ধরন (tab) মিললে হবে না।
+    স্কোর: (ব্র্যান্ড মিলের সংখ্যা, মান+বিরলতা+শক্তি বোনাস)।
     """
     query_words = extract_query_words(text)
     if not query_words or not products:
         return []
-    prepared = []
-    seen_skus = set()
+    brand_words = [w for w in query_words if not w[0].isdigit()]
+    strength_words = [w for w in query_words if w[0].isdigit()]
+    prepared, seen_skus = [], set()
     for p in products:
-        # একই প্রোডাক্ট দুবার এলে (ওয়েবসাইট সার্চ + ক্যাশ) একবারই ধরা হয়
         if p.get("sku") in seen_skus:
             continue
         seen_skus.add(p.get("sku"))
-        t = _product_text(p)
-        prepared.append((p, t, _product_tokens(t)))
+        prepared.append((p, _product_tokens(_product_text(p))))
     matched = []
-    for p, t, toks in prepared:
-        hits = [w for w in query_words if _word_matches(w, t, toks)]
-        if hits:
-            matched.append((p, hits))
+    for p, toks in prepared:
+        qualities = {w: _match_quality(w, toks) for w in brand_words}
+        hits = [w for w, q in qualities.items() if q > 0]
+        if brand_words and not hits:
+            continue
+        if not brand_words and not any(w in toks for w in strength_words):
+            continue
+        strength_hits = sum(1 for w in strength_words if w in toks)
+        matched.append((p, hits, qualities, strength_hits))
     if not matched:
         return []
     n = len(matched)
     idf = {}
-    for w in query_words:
-        df = sum(1 for _, hits in matched if w in hits)
+    for w in brand_words:
+        df = sum(1 for _, hits, _, _ in matched if w in hits)
         idf[w] = math.log(n / df) if df else 0.0
     scored = []
-    for p, hits in matched:
-        score = (len(hits), round(sum(idf[w] for w in hits), 6))
+    for p, hits, qualities, strength_hits in matched:
+        quality = sum(qualities[w] + idf[w] for w in hits)
+        # শক্তি মিললে বোনাস, না মিললে সামান্য কম — maxpro 20mg-তে 20-ই আগে
+        strength_score = strength_hits * 1.5 if strength_words else 0
+        score = (len(hits), round(quality + strength_score, 6))
         scored.append((score, p))
     scored.sort(key=lambda s: s[0], reverse=True)
     return scored

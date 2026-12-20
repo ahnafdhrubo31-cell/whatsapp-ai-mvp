@@ -74,7 +74,7 @@ def _sku_for(url: str, name: str) -> str:
     return f"WEB-{digest}"
 
 
-def _make_product(name, price, url="", image="", mrp=None, stock=0,
+def _make_product(name, price, url="", image="", mrp=None, stock=None,
                   category="", brand="") -> dict | None:
     name = _clean_text(str(name or ""))
     price = _price_value(price)
@@ -86,7 +86,9 @@ def _make_product(name, price, url="", image="", mrp=None, stock=0,
         "name": name,
         "name_bn": name,
         "price": price,
-        "stock": int(stock or 0),
+        # ক্রল করা পণ্যে স্টক সাধারণত অজানা (None) — 'স্টক শেষ' বলা যাবে না
+        "stock": int(stock) if stock is not None else None,
+        "stock_known": stock is not None,
         "variants": "",
         "mrp": mrp_value if mrp_value and mrp_value > price else None,
         "category": category or "",
@@ -143,9 +145,8 @@ def _map_woo_product(item: dict, base: str) -> dict | None:
     image = images[0].get("src", "") if images and isinstance(images[0], dict) else ""
     categories = item.get("categories") or []
     category = categories[0].get("name", "") if categories and isinstance(categories[0], dict) else ""
-    stock = 0
-    if item.get("is_in_stock"):
-        stock = 1  # আসল সংখ্যা Store API দেয় না — আছে বলেই ধরা হয়
+    # Woo is_in_stock জানা তথ্য: True=আছে (সংখ্যা অজানা, 1 ধরা), False=শেষ
+    stock = 1 if item.get("is_in_stock") else 0
     product = _make_product(item.get("name"), price,
                             url=item.get("permalink") or "",
                             image=image, mrp=mrp, stock=stock,
@@ -203,9 +204,11 @@ def _jsonld_products(node, page_url: str, out: list) -> None:
         brand = node.get("brand") or ""
         if isinstance(brand, dict):
             brand = brand.get("name", "")
+        availability = str(offers.get("availability") or "") if isinstance(offers, dict) else ""
+        stock = 1 if "InStock" in availability else (0 if "OutOfStock" in availability else None)
         product = _make_product(node.get("name"), price,
                                 url=node.get("url") or page_url,
-                                image=image, brand=_clean_text(str(brand)))
+                                image=image, brand=_clean_text(str(brand)), stock=stock)
         if product:
             out.append(product)
     for value in node.values():

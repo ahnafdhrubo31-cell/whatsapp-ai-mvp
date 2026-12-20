@@ -45,10 +45,16 @@ def map_website_product(item: dict) -> dict | None:
         price = float(item.get("price"))
     except (TypeError, ValueError):
         return None
-    try:
-        stock = int(item.get("stock") or 0)
-    except (TypeError, ValueError):
-        stock = 0
+    # API স্টক জানালে তবেই known; না জানালে অজানা (None) — শেষ বলা যাবে না
+    if item.get("stock") is not None:
+        try:
+            stock = int(item["stock"])
+        except (TypeError, ValueError):
+            stock = None
+    elif item.get("in_stock") is not None:
+        stock = 1 if item["in_stock"] else 0
+    else:
+        stock = None
     brand = item.get("brand")
     brand = brand.strip() if isinstance(brand, str) else ""
     category = item.get("category")
@@ -66,6 +72,7 @@ def map_website_product(item: dict) -> dict | None:
         "name_bn": name,
         "price": price,
         "stock": stock,
+        "stock_known": stock is not None,
         "variants": "",
         "mrp": mrp,
         "category": category,
