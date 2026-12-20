@@ -24,6 +24,18 @@ ACTIVE_DRAFTS: dict[str, OrderDraft] = {}
 # অর্ডার করতে চায় কিন্তু প্রোডাক্টের নাম এখনো বলেনি — পরের মেসেজে নাম এলেই অর্ডার শুরু
 AWAITING_PRODUCT: set[str] = set()
 
+def _normalize_query_with_gemini(text: str) -> str:
+    """Gemini থাকলে নাম+শক্তি বের করা; না থাকলে/ব্যর্থ হলে খালি।"""
+    if not settings.GEMINI_API_KEY:
+        return ""
+    try:
+        from app.ai.gemini_client import GeminiClient
+        return GeminiClient(api_key=settings.GEMINI_API_KEY,
+                            model=settings.GEMINI_MODEL).normalize_query(text)
+    except Exception:
+        return ""
+
+
 def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) -> str:
     wa_client = wa_client or WhatsAppClient()
     # আসল প্রোডাক্ট ওয়েবসাইট থেকে (৫ মিনিট ক্যাশ) — সাইট ডাউন থাকলে নমুনা
@@ -95,6 +107,16 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
         # অন্য কিছু জানতে চাইলে (দাম/ডেলিভারি/...) — সাধারণভাবে উত্তর দেওয়া হবে
 
     result = generate_reply(text, products, settings.SHOP_NAME)
+    if result["intent"] in ("price", "stock") and not result["product"]:
+        # বানান/ভাষার কারণে মিল না পেলে Gemini দিয়ে নাম+শক্তি বের করে আবার খোঁজা
+        normalized = _normalize_query_with_gemini(text)
+        if normalized and normalized.lower() not in text.lower():
+            searched = website_catalog.search_website_products(normalized)
+            combined = searched + [p for p in products
+                                   if p.get("sku") not in {x.get("sku") for x in searched}]
+            retry = generate_reply(normalized + " আছে?", combined, settings.SHOP_NAME)
+            if retry["product"]:
+                result = retry
     if result["intent"] in ("price", "stock", "order"):
         # ক্যাশের প্রথম ১০টায় দুর্বল মিল থাকলেও সাইটে আরও ভালো মিল থাকতে পারে
         # (যেমন ক্যাশের "Electric Grinder" বনাম সাইটের "Prestige Electric Grinder",

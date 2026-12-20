@@ -104,3 +104,10 @@ class FollowUp(Base):
     status = Column(String(20), default="scheduled")  # scheduled/sent/stopped/done
     stop_reason = Column(String(50), default="")  # replied/ordered/opted_out/max_reached
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ProcessedMessage(Base):
+    """Webhook dedupe — Meta retry-তে একই মেসেজে দুবার উত্তর যাবে না।"""
+    __tablename__ = "processed_messages"
+    wa_message_id = Column(String(100), primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow)

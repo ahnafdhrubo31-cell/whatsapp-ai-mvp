@@ -71,6 +71,8 @@ async def receive_webhook(request: Request):
         entry = payload["entry"][0]["changes"][0]["value"]
         messages = entry.get("messages", [])
         for m in messages:
+            if not _claim_message(m.get("id", "")):
+                continue  # Meta retry — এই মেসেজের উত্তর আগেই গেছে
             wa_id = m.get("from", "")
             mtype = m.get("type", "text")
             if mtype == "text":
@@ -96,6 +98,33 @@ async def receive_webhook(request: Request):
         # Meta-র status update ইত্যাদি — উত্তর দেওয়ার কিছু নেই
         pass
     return {"ok": True}
+
+_SEEN_MESSAGE_IDS: set = set()
+
+
+def _claim_message(message_id: str) -> bool:
+    """মেসেজ id প্রথমবার হলে True (DB-তে সেভ), retry হলে False।"""
+    if not message_id:
+        return True
+    if message_id in _SEEN_MESSAGE_IDS:
+        return False
+    _SEEN_MESSAGE_IDS.add(message_id)
+    if len(_SEEN_MESSAGE_IDS) > 5000:
+        _SEEN_MESSAGE_IDS.clear()
+        _SEEN_MESSAGE_IDS.add(message_id)
+    db = SessionLocal()
+    try:
+        if db.get(models.ProcessedMessage, message_id):
+            return False
+        db.add(models.ProcessedMessage(wa_message_id=message_id))
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        return True  # DB সমস্যায় উত্তর আটকানো যাবে না; in-memory dedupe আছে
+    finally:
+        db.close()
+
 
 def _track_interest(wa_id: str, reply: str):
     """দাম জেনে অর্ডার না করলে ফলোআপ নির্ধারণ — প্রথমটি ~৪ ঘণ্টা পর।"""
