@@ -38,7 +38,7 @@ class Settings:
     CATALOGUE_URL: str = _env(
         "CATALOGUE_URL", "https://kopotakkhopharma.com")
     # ক্রলে কয় পেজ পর্যন্ত যাওয়া হবে / ক্যাশ কত ঘণ্টা থাকবে
-    CATALOGUE_MAX_PAGES: int = int(_env("CATALOGUE_MAX_PAGES", "30") or 30)
+    CATALOGUE_MAX_PAGES: int = int(_env("CATALOGUE_MAX_PAGES", "120") or 120)
     CATALOGUE_CACHE_HOURS: float = float(_env("CATALOGUE_CACHE_HOURS", "6") or 6)
     # ঐচ্ছিক: সাইটে /wa-products জাতীয় JSON API থাকলে সেটা fallback হিসেবে
     # চলে (ক্রলে পণ্য না পেলে)। খালি রাখলে শুধু ক্রলারই চলবে।

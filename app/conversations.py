@@ -107,7 +107,8 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
         # অন্য কিছু জানতে চাইলে (দাম/ডেলিভারি/...) — সাধারণভাবে উত্তর দেওয়া হবে
 
     result = generate_reply(text, products, settings.SHOP_NAME)
-    if result["intent"] in ("price", "stock") and not result["product"]:
+    _has_bengali = any("\u0980" <= ch <= "\u09ff" for ch in text)
+    if result["intent"] in ("price", "stock", "order") and (_has_bengali or not result["product"]):
         # বানান/ভাষার কারণে মিল না পেলে Gemini দিয়ে নাম+শক্তি বের করে আবার খোঁজা
         normalized = _normalize_query_with_gemini(text)
         if normalized and normalized.lower() not in text.lower():
@@ -115,7 +116,7 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
             combined = searched + [p for p in products
                                    if p.get("sku") not in {x.get("sku") for x in searched}]
             retry = generate_reply(normalized + " আছে?", combined, settings.SHOP_NAME)
-            if retry["product"]:
+            if retry["product"] and not result["product"]:
                 result = retry
     if result["intent"] in ("price", "stock", "order"):
         # ক্যাশের প্রথম ১০টায় দুর্বল মিল থাকলেও সাইটে আরও ভালো মিল থাকতে পারে
