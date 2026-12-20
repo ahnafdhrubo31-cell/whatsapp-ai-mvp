@@ -33,8 +33,17 @@ class Settings:
     MOCK_MODE: str = _env("MOCK_MODE", "true").lower()  # "true" = আসল API কল নয়
     SHOP_NAME: str = _env("SHOP_NAME", "ধ্রুব শপ")
 
-    # আসল প্রোডাক্ট — Kopotakkho Mart ওয়েবসাইট; /api/* এই সাইটে 404 দেয়,
-    # তাই শুধু /wa-products ব্যবহার করা হয়। সাইট ডাউন থাকলে নমুনা প্রোডাক্ট চলে।
+    # আসল প্রোডাক্ট — URL-only সিঙ্ক: শুধু ওয়েবসাইটের URL দিলেই ক্রলার
+    # পণ্য পড়ে নেয় (ক্লায়েন্টের সাইটে কোড বসাতে হয় না)।
+    CATALOGUE_URL: str = _env(
+        "CATALOGUE_URL", "https://kopotakkhopharma.com")
+    # ক্রলে কয় পেজ পর্যন্ত যাওয়া হবে / ক্যাশ কত ঘণ্টা থাকবে
+    CATALOGUE_MAX_PAGES: int = int(_env("CATALOGUE_MAX_PAGES", "30") or 30)
+    CATALOGUE_CACHE_HOURS: float = float(_env("CATALOGUE_CACHE_HOURS", "6") or 6)
+    # ঐচ্ছিক: সাইটে /wa-products জাতীয় JSON API থাকলে সেটা fallback হিসেবে
+    # চলে (ক্রলে পণ্য না পেলে)। খালি রাখলে শুধু ক্রলারই চলবে।
+    CATALOGUE_API_URL: str = _env("CATALOGUE_API_URL")
+    # পুরনো নাম — CATALOGUE_API_URL না থাকলে এটাই API fallback
     WEBSITE_PRODUCTS_URL: str = _env(
         "WEBSITE_PRODUCTS_URL", "https://kopotakkhomart.com/wa-products")
 
