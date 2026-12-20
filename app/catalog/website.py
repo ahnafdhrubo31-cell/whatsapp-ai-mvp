@@ -1,17 +1,19 @@
-"""ওয়েবসাইটের আসল প্রোডাক্ট — Kopotakkho Mart (kopotakkhomart.com)।
+"""ওয়েবসাইটের আসল প্রোডাক্ট — URL-only সিঙ্ক আগে, API fallback পরে।
 
-লাইভ এন্ডপয়েন্ট: GET /wa-products?q=<খোঁজ> — JSON অ্যারে, সর্বোচ্চ ১০টি,
-নাম অনুযায়ী সাজানো। /api/* পথগুলো এই সাইটে 404 দেয়, তাই শুধু /wa-products
-ব্যবহার করা হয়। সাইট ডাউন থাকলে, খালি উত্তর এলে বা ভুল ডেটা এলে নমুনা
-ক্যাটালগ (SAMPLE_PRODUCTS) ব্যবহৃত হয় — বট কখনো চুপ করে যাবে না।
-তালিকা ~৫ মিনিট ক্যাশে থাকে, তাই প্রতিটা মেসেজে সাইটে কল যায় না।
+প্রথম পথ: CATALOGUE_URL (ডিফল্ট kopotakkhopharma.com) থেকে ক্রলার পণ্য
+পড়ে (crawler.py) — ক্লায়েন্টের সাইটে কোনো কোড বসাতে হয় না।
+ক্রলে পণ্য না পেলে দ্বিতীয় পথ: CATALOGUE_API_URL / WEBSITE_PRODUCTS_URL
+(/wa-products JSON, ?q=<খোঁজ>, সর্বোচ্চ ১০টি)। তাও না পেলে নমুনা
+ক্যাটালগ (SAMPLE_PRODUCTS) — বট কখনো চুপ করে যাবে না।
+API তালিকা ~৫ মিনিট ক্যাশে, ক্রল করা ক্যাটালগ কয়েক ঘণ্টা ক্যাশে থাকে।
 """
 import re
 import time
 
 import httpx
 
-from app.catalog.products import QUERY_STOP_WORDS, SAMPLE_PRODUCTS
+from app.catalog import crawler
+from app.catalog.products import QUERY_STOP_WORDS, SAMPLE_PRODUCTS, rank_products_by_text
 from app.config import settings
 
 CACHE_TTL_SECONDS = 300  # ৫ মিনিট
@@ -77,8 +79,9 @@ def fetch_website_products(query: str | None = None) -> list:
     ব্যর্থ মানে: সাইট ডাউন, টাইমআউট, HTTP এরর, JSON নয়, বা অ্যারে নয়।
     """
     params = {"q": query} if query else None
+    api_url = settings.CATALOGUE_API_URL or settings.WEBSITE_PRODUCTS_URL
     try:
-        resp = http_get(settings.WEBSITE_PRODUCTS_URL, params=params, timeout=5.0)
+        resp = http_get(api_url, params=params, timeout=5.0)
         resp.raise_for_status()
         data = resp.json()
     except Exception:
@@ -89,10 +92,13 @@ def fetch_website_products(query: str | None = None) -> list:
 
 
 def get_products() -> list:
-    """সক্রিয় প্রোডাক্ট তালিকা — ওয়েবসাইট থেকে (৫ মিনিট ক্যাশে)।
-
-    ওয়েবসাইট না পেলে বা খালি উত্তর এলে নমুনা ক্যাটালগ ফেরত যায়।
-    """
+    """সক্রিয় প্রোডাক্ট তালিকা — URL ক্রল আগে, API fallback, তারপর নমুনা।"""
+    # ১) URL-only ক্রল (নিজের ঘণ্টা-ভিত্তিক ক্যাশ আছে)
+    if settings.CATALOGUE_URL:
+        items = crawler.get_catalogue()
+        if items:
+            return items
+    # ২) /wa-products API (৫ মিনিট ক্যাশে)
     now = time.monotonic()
     hit = _cache.get("")
     if hit and now - hit[0] < CACHE_TTL_SECONDS:
@@ -135,6 +141,20 @@ def search_website_products(text: str) -> list:
     (একই SKU) বাদ দেওয়া হয়। মূল শব্দে কিছু না পেলে স্টেম দিয়ে চেষ্টা
     করা হয়। কিছু না পেলে খালি তালিকা। q-এর উত্তরও ৫ মিনিট ক্যাশে থাকে।
     """
+    # ১) ক্রল করা ক্যাটালগে স্থানীয় খোঁজ (সাইটে কল ছাড়াই)
+    if settings.CATALOGUE_URL:
+        catalogue = crawler.get_catalogue()
+        if catalogue:
+            found = rank_products_by_text(text, catalogue)
+            if found:
+                return found[:20]
+            # ২) ক্যাশে নেই — সাইটের নিজের সার্চ পেজ দিয়ে চেষ্টা
+            words, _stems = _search_queries(text)
+            for word in words[:2]:
+                live = crawler.search_live(settings.CATALOGUE_URL, word)
+                if live:
+                    return live[:20]
+    # ৩) /wa-products API q-সার্চ (fallback)
     words, stems = _search_queries(text)
     found = _search_with_words(words)
     if not found:
@@ -165,3 +185,4 @@ def _search_with_words(queries) -> list:
 def clear_website_cache() -> None:
     """ক্যাশ খালি করা — পরীক্ষার জন্য।"""
     _cache.clear()
+    crawler.clear_catalogue_cache()
