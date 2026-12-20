@@ -12,6 +12,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import auth, models
+from app.catalog import website as website_catalog
 from app.config import settings
 from app.database import get_db
 from app.steadfast.client import SteadfastClient
@@ -40,6 +41,14 @@ button.primary { background:#0b7a45; color:#fff; border:0; border-radius:10px;
                  padding:12px 22px; font-size:16px; font-weight:700; cursor:pointer; margin-top:18px; }
 button.small { padding:7px 14px; font-size:14px; margin-top:0; }
 button.danger { background:#b91c1c; }
+button.warn { background:#d97706; }
+button.ghost { background:#eef2f0; color:#1a2b22; border:1px solid #cbd5cf; }
+.actions { display:flex; flex-wrap:wrap; gap:6px; }
+.actions form { display:inline; }
+.badge-pending { background:#fef3c7; color:#92400e; }
+.badge-approved { background:#e3f2e9; color:#0b7a45; }
+.badge-suspended { background:#ffedd5; color:#9a3412; }
+.badge-rejected { background:#fde8e8; color:#b91c1c; }
 table { width:100%; border-collapse:collapse; font-size:15px; }
 th, td { text-align:left; padding:9px 8px; border-bottom:1px solid #e8ece9; vertical-align:top; }
 th { color:#6b7a70; font-size:13px; }
@@ -118,6 +127,8 @@ def _guard(request: Request, db: Session):
         return None, _redirect("/login")
     if user.status == "pending":
         return user, _redirect("/pending")
+    if user.status == "suspended":
+        return user, _redirect("/login", err="আপনার অ্যাকাউন্ট সাময়িকভাবে বন্ধ (hold) করা হয়েছে। আমাদের সঙ্গে যোগাযোগ করুন।")
     if user.status == "rejected":
         return user, _redirect("/login", err="আপনার অ্যাকাউন্ট অনুমোদন পায়নি। আমাদের সঙ্গে যোগাযোগ করুন।")
     return user, None
@@ -186,6 +197,8 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
     user = db.query(models.User).filter(models.User.email == email).first()
     if not user or not auth.verify_password(data.get("password", ""), user.password_hash):
         return _redirect("/login", err="ইমেইল বা পাসওয়ার্ড মেলেনি।")
+    if user.status == "suspended":
+        return _redirect("/login", err="আপনার অ্যাকাউন্ট সাময়িকভাবে বন্ধ (hold) করা হয়েছে। আমাদের সঙ্গে যোগাযোগ করুন।")
     if user.status == "rejected":
         return _redirect("/login", err="আপনার অ্যাকাউন্ট অনুমোদন পায়নি। আমাদের সঙ্গে যোগাযোগ করুন।")
     token = auth.create_session(db, user)
@@ -211,6 +224,8 @@ def pending_page(request: Request, db: Session = Depends(get_db)):
         return _redirect("/login")
     if user.status == "approved":
         return _redirect("/dashboard")
+    if user.status == "suspended":
+        return _redirect("/login", err="আপনার অ্যাকাউন্ট সাময়িকভাবে বন্ধ (hold) করা হয়েছে। আমাদের সঙ্গে যোগাযোগ করুন।")
     body = f"""{_flash(request)}<div class="card authbox">
     <h2>⏳ অনুমোদনের অপেক্ষায়</h2>
     <p>ধন্যবাদ {esc(user.name)}! আপনার রেজিস্ট্রেশন পৌঁছেছে।
@@ -444,6 +459,7 @@ async def settings_submit(request: Request, db: Session = Depends(get_db)):
     shop = _shop_of(db, user)
     if not shop:
         return _redirect("/dashboard/settings", err="দোকান পাওয়া যায়নি।")
+    old_website_url = shop.website_url or ""
     if data.get("shop_name", "").strip():
         shop.name = data["shop_name"].strip()
     shop.website_url = data.get("website_url", "").strip()
@@ -461,6 +477,11 @@ async def settings_submit(request: Request, db: Session = Depends(get_db)):
     if data.get("steadfast_secret_key", "").strip():
         shop.steadfast_secret_key = data["steadfast_secret_key"].strip()
     db.commit()
+    # ওয়েবসাইট URL বদলালে পুরনো+নতুন সাইটের ক্যাটালগ ক্যাশ খালি —
+    # পরের মেসেজ থেকেই বট নতুন সাইটের পণ্য দিয়ে উত্তর দেবে
+    if (shop.website_url or "") != old_website_url:
+        website_catalog.clear_website_cache(old_website_url)
+        website_catalog.clear_website_cache(shop.website_url or "")
     return _redirect("/dashboard/settings", msg="সেটিংস সেভ হয়েছে।")
 
 
@@ -502,72 +523,194 @@ async def knowledge_submit(request: Request, db: Session = Depends(get_db)):
 
 # ---------------- Admin ----------------
 
-@router.get("/admin/users")
-def admin_users_page(request: Request, db: Session = Depends(get_db)):
+_STATUS_BADGE = {
+    "pending": ("⏳ অপেক্ষায়", "badge-pending"),
+    "approved": ("✅ অনুমোদিত", "badge-approved"),
+    "suspended": ("⏸️ Hold (বন্ধ)", "badge-suspended"),
+    "rejected": ("❌ বাতিল", "badge-rejected"),
+}
+
+
+def _admin_only(request: Request, db: Session):
+    """(user, redirect) — admin না হলে redirect।"""
     user, redirect = _guard(request, db)
     if redirect:
-        return redirect
+        return user, redirect
     if user.role != "admin":
-        return _redirect("/dashboard", err="এই পেজ শুধু admin-এর জন্য।")
+        return user, _redirect("/dashboard", err="এই পেজ শুধু admin-এর জন্য।")
+    return user, None
+
+
+def _action_form(user_id: int, action: str, label: str, csrf: str,
+                 css: str = "") -> str:
+    return f"""<form method="post" action="/admin/users/{user_id}/{action}">
+      <input type="hidden" name="csrf" value="{csrf}">
+      <button class="primary small {css}" type="submit">{label}</button></form>"""
+
+
+@router.get("/admin/users")
+def admin_users_page(request: Request, db: Session = Depends(get_db)):
+    user, redirect = _admin_only(request, db)
+    if redirect:
+        return redirect
     csrf = auth.csrf_token(request)
     users = db.query(models.User).order_by(models.User.id.desc()).all()
-    status_bn = {"pending": "⏳ অপেক্ষায়", "approved": "✅ অনুমোদিত", "rejected": "❌ বাতিল"}
     trs = ""
     for u in users:
         shop = db.get(models.Shop, u.shop_id) if u.shop_id else None
-        actions = ""
-        if u.status == "pending":
-            actions = f"""
-            <form method="post" action="/admin/users/{u.id}/approve" style="display:inline">
-              <input type="hidden" name="csrf" value="{csrf}">
-              <button class="primary small" type="submit">✅ অনুমোদন</button></form>
-            <form method="post" action="/admin/users/{u.id}/reject" style="display:inline">
-              <input type="hidden" name="csrf" value="{csrf}">
-              <button class="primary small danger" type="submit">❌ বাতিল</button></form>"""
-        elif u.status == "rejected":
-            actions = f"""
-            <form method="post" action="/admin/users/{u.id}/approve" style="display:inline">
-              <input type="hidden" name="csrf" value="{csrf}">
-              <button class="primary small" type="submit">✅ অনুমোদন</button></form>"""
+        label, badge = _STATUS_BADGE.get(u.status, (u.status, ""))
+        shop_state = ""
+        if shop is not None:
+            shop_state = ("🟢 দোকান চালু" if shop.is_active
+                          else "🔴 দোকান বন্ধ (বট উত্তর দেবে না)")
+        buttons = []
+        if u.role == "admin":
+            buttons.append('<span class="note">admin অ্যাকাউন্ট — বদলানো যাবে না</span>')
+        else:
+            if u.status == "pending":
+                buttons.append(_action_form(u.id, "approve", "✅ অনুমোদন", csrf))
+                buttons.append(_action_form(u.id, "reject", "❌ বাতিল", csrf, "danger"))
+            elif u.status == "approved":
+                buttons.append(_action_form(u.id, "hold", "⏸️ Hold করুন", csrf, "warn"))
+                buttons.append(_action_form(u.id, "withdraw", "↩️ অনুমোদন তুলুন", csrf, "ghost"))
+            elif u.status == "suspended":
+                buttons.append(_action_form(u.id, "reactivate", "▶️ আবার চালু", csrf))
+                buttons.append(_action_form(u.id, "withdraw", "↩️ অনুমোদন তুলুন", csrf, "ghost"))
+            elif u.status == "rejected":
+                buttons.append(_action_form(u.id, "approve", "✅ অনুমোদন", csrf))
+            buttons.append(
+                f'<a href="/admin/users/{u.id}/delete">'
+                f'<button class="primary small danger" type="button">🗑️ মুছে ফেলুন</button></a>')
         trs += (f"<tr><td>{esc(u.name)}<br><span class='note'>{esc(u.email)}</span></td>"
                 f"<td>{esc(shop.name if shop else '—')}<br>"
                 f"<span class='note'>{esc(shop.website_url if shop else '')} "
-                f"{esc(shop.whatsapp_number if shop else '')}</span></td>"
+                f"{esc(shop.whatsapp_number if shop else '')}</span><br>"
+                f"<span class='note'>{shop_state}</span></td>"
                 f"<td>{esc(u.role)}</td>"
-                f"<td>{status_bn.get(u.status, esc(u.status))}</td>"
-                f"<td>{actions}</td></tr>")
-    body = f"""{_flash(request)}<div class="card"><h2>👥 ব্যবহারকারী অনুমোদন</h2>
+                f'<td><span class="status {badge}">{esc(label)}</span></td>'
+                f'<td><div class="actions">{"".join(buttons)}</div></td></tr>')
+    body = f"""{_flash(request)}<div class="card"><h2>👥 ব্যবহারকারী ব্যবস্থাপনা</h2>
+    <p class="note">Hold করলে ব্যবহারকারীর ড্যাশবোর্ড লগইন বন্ধ হয়ে যাবে আর
+    তার দোকানের বট উত্তর দেবে না। অনুমোদন তুললে সে আবার অপেক্ষায় (pending)
+    চলে যাবে। মুছে ফেলা স্থায়ী — দোকানসহ সব ডেটা যাবে।</p>
     <table><tr><th>নাম / ইমেইল</th><th>দোকান</th><th>ভূমিকা</th><th>অবস্থা</th><th>কাজ</th></tr>
     {trs}</table></div>"""
-    return _page("ব্যবহারকারী অনুমোদন", body, user, request)
+    return _page("ব্যবহারকারী ব্যবস্থাপনা", body, user, request)
 
 
-@router.post("/admin/users/{user_id}/approve")
-async def admin_approve(user_id: int, request: Request, db: Session = Depends(get_db)):
-    return await _admin_decide(user_id, request, db, approve=True)
+# action -> (কোন status থেকে করা যাবে, কাজ, সফল বার্তা)
+_ADMIN_ACTIONS = {
+    "approve": ({"pending", "rejected"}, auth.approve_user,
+                "{name}-কে অনুমোদন দেওয়া হয়েছে। তার ড্যাশবোর্ড এখন খোলা।"),
+    "reject": ({"pending"}, auth.reject_user,
+               "{name}-এর আবেদন বাতিল করা হয়েছে।"),
+    "hold": ({"approved"}, auth.suspend_user,
+             "{name}-কে hold করা হয়েছে। তার লগইন ও দোকানের বট বন্ধ।"),
+    "reactivate": ({"suspended"}, auth.approve_user,
+                   "{name}-কে আবার চালু করা হয়েছে। লগইন ও বট ফিরেছে।"),
+    "withdraw": ({"approved", "suspended"}, auth.withdraw_user,
+                 "{name}-এর অনুমোদন তোলা হয়েছে। সে আবার অপেক্ষায় (pending)।"),
+}
 
 
-@router.post("/admin/users/{user_id}/reject")
-async def admin_reject(user_id: int, request: Request, db: Session = Depends(get_db)):
-    return await _admin_decide(user_id, request, db, approve=False)
-
-
-async def _admin_decide(user_id: int, request: Request, db: Session, approve: bool):
-    user, redirect = _guard(request, db)
+async def _admin_action(user_id: int, action: str, request: Request, db: Session):
+    user, redirect = _admin_only(request, db)
     if redirect:
         return redirect
-    if user.role != "admin":
-        return _redirect("/dashboard", err="এই কাজ শুধু admin-এর জন্য।")
     data = await form_data(request)
     if not auth.csrf_ok(request, data.get("csrf", "")):
         return _redirect("/admin/users", err="আবার চেষ্টা করুন।")
     target = db.get(models.User, user_id)
     if not target:
         return _redirect("/admin/users", err="ব্যবহারকারী পাওয়া যায়নি।")
-    if target.id == user.id:
-        return _redirect("/admin/users", err="নিজের অ্যাকাউন্টে এই কাজ করা যাবে না।")
-    if approve:
-        auth.approve_user(db, target)
-        return _redirect("/admin/users", msg=f"{target.name}-কে অনুমোদন দেওয়া হয়েছে। তার ড্যাশবোর্ড এখন খোলা।")
-    auth.reject_user(db, target)
-    return _redirect("/admin/users", msg=f"{target.name}-এর আবেদন বাতিল করা হয়েছে।")
+    if target.id == user.id or target.role == "admin":
+        return _redirect("/admin/users", err="admin অ্যাকাউন্টে এই কাজ করা যাবে না।")
+    allowed_from, func, message = _ADMIN_ACTIONS[action]
+    if target.status not in allowed_from:
+        return _redirect("/admin/users",
+                         err=f"{target.name} এখন '{target.status}' অবস্থায় — এই কাজ এখন করা যাবে না।")
+    func(db, target)
+    return _redirect("/admin/users", msg=message.format(name=target.name))
+
+
+@router.post("/admin/users/{user_id}/approve")
+async def admin_approve(user_id: int, request: Request, db: Session = Depends(get_db)):
+    return await _admin_action(user_id, "approve", request, db)
+
+
+@router.post("/admin/users/{user_id}/reject")
+async def admin_reject(user_id: int, request: Request, db: Session = Depends(get_db)):
+    return await _admin_action(user_id, "reject", request, db)
+
+
+@router.post("/admin/users/{user_id}/hold")
+async def admin_hold(user_id: int, request: Request, db: Session = Depends(get_db)):
+    return await _admin_action(user_id, "hold", request, db)
+
+
+@router.post("/admin/users/{user_id}/reactivate")
+async def admin_reactivate(user_id: int, request: Request, db: Session = Depends(get_db)):
+    return await _admin_action(user_id, "reactivate", request, db)
+
+
+@router.post("/admin/users/{user_id}/withdraw")
+async def admin_withdraw(user_id: int, request: Request, db: Session = Depends(get_db)):
+    return await _admin_action(user_id, "withdraw", request, db)
+
+
+@router.get("/admin/users/{user_id}/delete")
+def admin_delete_confirm(user_id: int, request: Request, db: Session = Depends(get_db)):
+    user, redirect = _admin_only(request, db)
+    if redirect:
+        return redirect
+    target = db.get(models.User, user_id)
+    if not target:
+        return _redirect("/admin/users", err="ব্যবহারকারী পাওয়া যায়নি।")
+    if target.id == user.id or target.role == "admin":
+        return _redirect("/admin/users", err="admin অ্যাকাউন্ট মোছা যাবে না।")
+    shop = db.get(models.Shop, target.shop_id) if target.shop_id else None
+    orders = conversations = 0
+    if shop is not None and shop.owner_user_id == target.id:
+        orders = (db.query(models.Order)
+                  .filter(models.Order.shop_id == shop.id).count())
+        conversations = (db.query(models.Conversation)
+                         .filter(models.Conversation.shop_id == shop.id).count())
+    csrf = auth.csrf_token(request)
+    body = f"""{_flash(request)}<div class="card authbox">
+    <h2>🗑️ সত্যিই মুছে ফেলবেন?</h2>
+    <p><b>{esc(target.name)}</b> ({esc(target.email)}) আর তার দোকান
+    <b>{esc(shop.name if shop else '—')}</b> স্থায়ীভাবে মুছে যাবে —
+    অর্ডার {orders}টা, কথোপকথন {conversations}টাসহ সব ডেটা।
+    এটা ফেরত আনা যাবে না।</p>
+    <p class="note">শুধু সাময়িক বন্ধ করতে চাইলে মুছবেন না — Hold করুন,
+    পরে আবার চালু করা যাবে।</p>
+    <form method="post" action="/admin/users/{target.id}/delete">
+      <input type="hidden" name="csrf" value="{csrf}">
+      <label><input type="checkbox" name="confirm" value="yes" required
+             style="width:auto"> হ্যাঁ, আমি নিশ্চিত — স্থায়ীভাবে মুছে ফেলুন</label>
+      <button class="primary danger" type="submit">🗑️ স্থায়ীভাবে মুছে ফেলুন</button>
+    </form>
+    <p class="note"><a href="/admin/users">← না, ফিরে যাই</a></p></div>"""
+    return _page("মুছে ফেলার নিশ্চয়তা", body, user, request)
+
+
+@router.post("/admin/users/{user_id}/delete")
+async def admin_delete(user_id: int, request: Request, db: Session = Depends(get_db)):
+    user, redirect = _admin_only(request, db)
+    if redirect:
+        return redirect
+    data = await form_data(request)
+    if not auth.csrf_ok(request, data.get("csrf", "")):
+        return _redirect("/admin/users", err="আবার চেষ্টা করুন।")
+    target = db.get(models.User, user_id)
+    if not target:
+        return _redirect("/admin/users", err="ব্যবহারকারী পাওয়া যায়নি।")
+    if target.id == user.id or target.role == "admin":
+        return _redirect("/admin/users", err="admin অ্যাকাউন্ট মোছা যাবে না।")
+    if data.get("confirm") != "yes":
+        return _redirect(f"/admin/users/{user_id}/delete",
+                         err="মুছতে হলে নিশ্চয়তার ঘরে টিক দিতে হবে।")
+    name, email = target.name, target.email
+    auth.delete_user(db, target)
+    return _redirect("/admin/users",
+                     msg=f"{name} ({email}) আর তার দোকান স্থায়ীভাবে মুছে ফেলা হয়েছে।")
