@@ -7,7 +7,8 @@ import base64
 import json
 import re
 import httpx
-from app.ai.llm_client import LLMError, SYSTEM_PROMPT_TEMPLATE, build_catalog_context
+from app.ai.llm_client import (LLMError, SYSTEM_PROMPT_TEMPLATE,
+                               build_catalog_context, knowledge_section)
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
@@ -54,8 +55,16 @@ class GeminiClient:
         return text
 
     def chat_reply(self, text: str, products=None, shop_name: str = "ধ্রুব শপ",
-                   catalog_context: str = "") -> str:
-        context = catalog_context or build_catalog_context(products or [], shop_name)
+                   catalog_context: str = "", knowledge_text: str = "",
+                   delivery_dhaka: int = 60, delivery_outside: int = 120) -> str:
+        if catalog_context:
+            # context-এ নলেজ আগে থেকেই থাকলে দুবার যোগ হবে না
+            section = knowledge_section(knowledge_text)
+            context = catalog_context + (section if section and section.strip() not in catalog_context else "")
+        else:
+            context = build_catalog_context(
+                products or [], shop_name, delivery_dhaka=delivery_dhaka,
+                delivery_outside=delivery_outside, knowledge_text=knowledge_text)
         system = SYSTEM_PROMPT_TEMPLATE.format(shop=shop_name) + "\n\n" + context
         return self.generate([{"text": text}], system=system)
 

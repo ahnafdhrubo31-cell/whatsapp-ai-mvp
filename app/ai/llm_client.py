@@ -22,12 +22,28 @@ SYSTEM_PROMPT_TEMPLATE = """তুমি {shop} দোকানের WhatsApp �
 নিচের ক্যাটালগের তথ্য ছাড়া দাম, স্টক, ডেলিভারি চার্জ বা পেমেন্ট নিয়ে কিছু বলবে না — \
 কখনো আন্দাজে দাম বা স্টক বানাবে না। ক্যাটালগে নেই এমন প্রোডাক্ট চাইলে সেটা নেই বলে জানাও \
 আর মানুষের (এজেন্টের) কাছে পাঠানোর কথা বলো। পেমেন্ট শুধু ক্যাশ অন ডেলিভারি (COD)।
-ডেলিভারি: ঢাকার ভেতরে ৬০ টাকা, ঢাকার বাইরে ১২০ টাকা।"""
+ডেলিভারি: ঢাকার ভেতরে ৬০ টাকা, ঢাকার বাইরে ১২০ টাকা।
+নিচে দোকানের নিজের তথ্য (নলেজ বেস) থাকলে সাধারণ প্রশ্নের উত্তরে সেটাই ব্যবহার করো;
+তবে দাম/স্টকের ক্ষেত্রে ক্যাটালগই চূড়ান্ত — নলেজ বেসের সঙ্গে মিল না হলে ক্যাটালগেরটাই বলো।
+নলেজ বেসেও নেই, ক্যাটালগেও নেই এমন তথ্য বানাবে না।"""
+
+
+KNOWLEDGE_MAX_CHARS = 8000
+
+
+def knowledge_section(knowledge_text: str = "") -> str:
+    """ড্যাশবোর্ডের নলেজ বেস — Gemini/LLM context-এর আলাদা অংশ।"""
+    text = (knowledge_text or "").strip()[:KNOWLEDGE_MAX_CHARS]
+    if not text:
+        return ""
+    return ("\n\nদোকানের নিজের তথ্য (নলেজ বেস — সাধারণ প্রশ্নে এখান থেকে উত্তর দাও, "
+            "দাম/স্টকে ক্যাটালগই চূড়ান্ত):\n" + text)
 
 
 def build_catalog_context(products, shop_name: str = "ধ্রুব শপ",
                           delivery_dhaka: int = 60,
-                          delivery_outside: int = 120) -> str:
+                          delivery_outside: int = 120,
+                          knowledge_text: str = "") -> str:
     """RAG কনটেক্সট — ক্যাটালগের সত্যি তথ্য দিয়েই LLM উত্তর দেবে।"""
     lines = [f"দোকান: {shop_name}",
              f"ডেলিভারি চার্জ: ঢাকার ভেতরে {delivery_dhaka} টাকা, ঢাকার বাইরে {delivery_outside} টাকা।",
@@ -39,7 +55,7 @@ def build_catalog_context(products, shop_name: str = "ধ্রুব শপ",
             f"দাম {p.get('price', 0):.0f} টাকা, "
             f"স্টক {str(p['stock']) + 'টি' if p.get('stock') is not None else 'অজানা (শেষ বলা যাবে না)'}, "
             f"ভ্যারিয়েন্ট: {p.get('variants', '')}")
-    return "\n".join(lines)
+    return "\n".join(lines) + knowledge_section(knowledge_text)
 
 
 class LLMClient:
@@ -88,9 +104,12 @@ class LLMClient:
         return content.strip()
 
     def chat_reply(self, text: str, products=None,
-                   shop_name: str = "ধ্রুব শপ") -> str:
-        """কাস্টমারের মেসেজ + ক্যাটালগ কনটেক্সট -> ছোট WhatsApp উত্তর।"""
-        context = build_catalog_context(products or [], shop_name)
+                   shop_name: str = "ধ্রুব শপ", knowledge_text: str = "",
+                   delivery_dhaka: int = 60, delivery_outside: int = 120) -> str:
+        """কাস্টমারের মেসেজ + ক্যাটালগ/নলেজ কনটেক্সট -> ছোট WhatsApp উত্তর।"""
+        context = build_catalog_context(
+            products or [], shop_name, delivery_dhaka=delivery_dhaka,
+            delivery_outside=delivery_outside, knowledge_text=knowledge_text)
         messages = [
             {"role": "system",
              "content": SYSTEM_PROMPT_TEMPLATE.format(shop=shop_name) + "\n\n" + context},

@@ -129,7 +129,10 @@ def format_matches_list(matches) -> str:
     lines.append("কোনটা চান, নামটা লিখুন।")
     return "\n".join(lines)
 
-def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ") -> dict:
+def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ",
+                   knowledge_text: str = "",
+                   delivery_inside_dhaka=None,
+                   delivery_outside_dhaka=None) -> dict:
     """রিটার্ন: {"reply": str, "intent": str, "product": dict|None, "handoff": bool}"""
     intent = detect_intent(text)
     product = find_product_by_text(text, products)
@@ -173,7 +176,9 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
         return {"reply": "দুঃখিত, এই নামে কোনো পণ্য খুঁজে পাইনি। নামের বানানটা যাচাই করে আবার লিখবেন? তবু না পেলে আমাদের এজেন্ট যাচাই করে জানাচ্ছেন।",
                 "intent": intent, "product": None, "handoff": True}
     if intent == "delivery":
-        return {"reply": "ডেলিভারি চার্জ ঢাকার ভেতরে ৬০ টাকা, ঢাকার বাইরে ১২০ টাকা। ক্যাশ অন ডেলিভারি (COD) আছে। ঢাকার ভেতরে ১-২ দিন, বাইরে ২-৩ দিন লাগে।",
+        inside = delivery_inside_dhaka if delivery_inside_dhaka is not None else settings.DELIVERY_DHAKA
+        outside = delivery_outside_dhaka if delivery_outside_dhaka is not None else settings.DELIVERY_OUTSIDE_DHAKA
+        return {"reply": f"ডেলিভারি চার্জ ঢাকার ভেতরে {inside:.0f} টাকা, ঢাকার বাইরে {outside:.0f} টাকা। ক্যাশ অন ডেলিভারি (COD) আছে। ঢাকার ভেতরে ১-২ দিন, বাইরে ২-৩ দিন লাগে।",
                 "intent": intent, "product": None, "handoff": False}
     if intent == "order" and product:
         return {"reply": f"অবশ্যই! {product['name_bn']}-এর অর্ডার নিচ্ছি।",
@@ -186,7 +191,10 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
     if settings.has_llm:
         try:
             llm_reply = generate_with_llm(
-                text, context="", products=products, shop_name=shop_name)
+                text, context="", products=products, shop_name=shop_name,
+                knowledge_text=knowledge_text,
+                delivery_inside_dhaka=delivery_inside_dhaka,
+                delivery_outside_dhaka=delivery_outside_dhaka)
             return {"reply": llm_reply, "intent": "unknown",
                     "product": None, "handoff": False}
         except Exception:
@@ -196,25 +204,37 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
             "intent": "unknown", "product": None, "handoff": True}
 
 def generate_with_llm(text: str, context: str = "", products=None,
-                      shop_name: str = "ধ্রুব শপ") -> str:
+                      shop_name: str = "ধ্রুব শপ", knowledge_text: str = "",
+                      delivery_inside_dhaka=None,
+                      delivery_outside_dhaka=None) -> str:
     """আসল LLM কল — ক্যাটালগ কনটেক্সটসহ। কী না থাকলে LLMError ওঠে।
 
     context দেওয়া থাকলে সেটাই ব্যবহৃত হয়, না থাকলে products থেকে
     ক্যাটালগ কনটেক্সট বানানো হয়। দাম/মোটের হিসাব এখানে করা হয় না —
     সেটা রুল ইঞ্জিনের কাজ, LLM শুধু খোলা প্রশ্নের উত্তর দেয়।
     """
-    from app.ai.llm_client import LLMClient, LLMError, build_catalog_context
+    from app.ai.llm_client import (LLMClient, LLMError, build_catalog_context,
+                                   knowledge_section)
 
-    catalog = context or build_catalog_context(products or [], shop_name)
+    inside = delivery_inside_dhaka if delivery_inside_dhaka is not None else settings.DELIVERY_DHAKA
+    outside = delivery_outside_dhaka if delivery_outside_dhaka is not None else settings.DELIVERY_OUTSIDE_DHAKA
+    catalog = context or build_catalog_context(
+        products or [], shop_name, delivery_dhaka=inside,
+        delivery_outside=outside, knowledge_text=knowledge_text)
     if settings.GEMINI_API_KEY:
         from app.ai.gemini_client import GeminiClient
         return GeminiClient(api_key=settings.GEMINI_API_KEY,
                             model=settings.GEMINI_MODEL).chat_reply(
-                                text, shop_name=shop_name, catalog_context=catalog)
+                                text, shop_name=shop_name, catalog_context=catalog,
+                                knowledge_text=knowledge_text if context else "")
     if not settings.OPENAI_API_KEY:
         raise LLMError(
             "GEMINI_API_KEY/OPENAI_API_KEY কোনোটাই সেট করা নেই — Render-এর "
             "Environment-এ বসান। কী কখনো চ্যাটে বা কোডে পাঠাবেন না।")
+    if context and knowledge_text:
+        section = knowledge_section(knowledge_text)
+        if section.strip() not in catalog:
+            catalog = catalog + section
     client = LLMClient(api_key=settings.OPENAI_API_KEY,
                        model=settings.LLM_MODEL)
     return client.chat([
