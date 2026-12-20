@@ -84,6 +84,17 @@ def _ask_product_name(products, base: str) -> str:
     return base
 
 
+def stock_label(product, single: bool = False) -> str:
+    """স্টকের লেখা — অজানা (ক্রল করা) হলে তালিকায় কিছুই নয়,
+    একক উত্তরে 'যাচাই করে জানাচ্ছি'; জানা 0 হলেই শুধু 'স্টক শেষ'।"""
+    stock = product.get("stock")
+    if stock is None or not product.get("stock_known", True):
+        return "স্টক যাচাই করে জানাচ্ছি।" if single else ""
+    if stock > 0:
+        return f"স্টকে আছে ({stock}টি)।" if single else f"স্টকে {stock}টি"
+    return "এই মুহূর্তে স্টক শেষ।" if single else "স্টক শেষ"
+
+
 def format_product_list(products) -> str:
     """ক্যাটালগের সব প্রোডাক্ট নাম + আসল দামসহ তালিকা।
 
@@ -108,8 +119,9 @@ def format_matches_list(matches) -> str:
     shown = matches[:MAX_MATCHES_LISTED]
     lines = ["এই প্রোডাক্টগুলো আছে:"]
     for i, p in enumerate(shown, 1):
-        stock_txt = f"স্টকে {p['stock']}টি" if p["stock"] > 0 else "স্টক শেষ"
-        lines.append(f"{_bn_num(i)}. {p['name_bn']} — {p['price']:.0f} টাকা ({stock_txt})")
+        stock_txt = stock_label(p)
+        suffix = f" ({stock_txt})" if stock_txt else ""
+        lines.append(f"{_bn_num(i)}. {p['name_bn']} — {p['price']:.0f} টাকা{suffix}")
     if len(matches) > MAX_MATCHES_LISTED:
         lines.append(
             f"আরও {_bn_num(len(matches) - MAX_MATCHES_LISTED)}টি আছে। "
@@ -152,14 +164,14 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
                     "intent": intent, "product": matches[0], "handoff": False}
         if matches:
             product = matches[0]
-            stock_txt = "স্টকে আছে" if product["stock"] > 0 else "এই মুহূর্তে স্টক শেষ"
+            stock_txt = stock_label(product, single=True)
             # ওয়েবসাইটের প্রোডাক্টে সাইজ/কালার থাকে না — খালি থাকলে লাইনটাই বাদ
             variants_txt = f" সাইজ/কালার: {product['variants']}।" if product.get("variants") else ""
-            return {"reply": f"{product['name_bn']} ({product['name']}) — দাম {product['price']:.0f} টাকা। {stock_txt} ({product['stock']}টি)।{variants_txt} অর্ডার করতে চাইলে 'অর্ডার করতে চাই' লিখুন।",
+            return {"reply": f"{product['name_bn']} ({product['name']}) — দাম {product['price']:.0f} টাকা। {stock_txt}{variants_txt} অর্ডার করতে চাইলে 'অর্ডার করতে চাই' লিখুন।",
                     "intent": intent, "product": product, "handoff": False}
-        return {"reply": _ask_product_name(
-                    products, "কোন প্রোডাক্টের দাম জানতে চাইছেন, নামটি একটু লিখবেন?"),
-                "intent": intent, "product": None, "handoff": False}
+        # ভালো মিল নেই — ভুল পণ্য দেখানোর চেয়ে না পাওয়া বলা + বানান/মানুষ
+        return {"reply": "দুঃখিত, এই নামে কোনো পণ্য খুঁজে পাইনি। নামের বানানটা যাচাই করে আবার লিখবেন? তবু না পেলে আমাদের এজেন্ট যাচাই করে জানাচ্ছেন।",
+                "intent": intent, "product": None, "handoff": True}
     if intent == "delivery":
         return {"reply": "ডেলিভারি চার্জ ঢাকার ভেতরে ৬০ টাকা, ঢাকার বাইরে ১২০ টাকা। ক্যাশ অন ডেলিভারি (COD) আছে। ঢাকার ভেতরে ১-২ দিন, বাইরে ২-৩ দিন লাগে।",
                 "intent": intent, "product": None, "handoff": False}

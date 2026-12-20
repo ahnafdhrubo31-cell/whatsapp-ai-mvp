@@ -36,7 +36,8 @@ def build_catalog_context(products, shop_name: str = "ধ্রুব শপ",
     for p in products or []:
         lines.append(
             f"- {p.get('sku', '')}: {p.get('name_bn', '')} ({p.get('name', '')}) — "
-            f"দাম {p.get('price', 0):.0f} টাকা, স্টক {p.get('stock', 0)}টি, "
+            f"দাম {p.get('price', 0):.0f} টাকা, "
+            f"স্টক {str(p['stock']) + 'টি' if p.get('stock') is not None else 'অজানা (শেষ বলা যাবে না)'}, "
             f"ভ্যারিয়েন্ট: {p.get('variants', '')}")
     return "\n".join(lines)
 

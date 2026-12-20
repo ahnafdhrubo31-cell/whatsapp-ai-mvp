@@ -189,8 +189,12 @@ def reply_for_image(result: VisionResult, products) -> str:
     if result.matched_sku:
         p = next((x for x in products if x["sku"] == result.matched_sku), None)
         if p:
-            return (f"ছবির প্রোডাক্টটি পেয়েছি — {p['name_bn']}, দাম {p['price']:.0f} টাকা, "
-                    f"স্টকে {p['stock']}টি আছে। অর্ডার করতে চাইলে 'অর্ডার করতে চাই' লিখুন।")
+            stock = p.get("stock")
+            stock_txt = (f"স্টকে {stock}টি আছে। " if stock
+                         else "স্টক যাচাই করে জানাচ্ছি। " if stock is None
+                         else "এই মুহূর্তে স্টক শেষ। ")
+            return (f"ছবির প্রোডাক্টটি পেয়েছি — {p['name_bn']}, দাম {p['price']:.0f} টাকা। "
+                    f"{stock_txt}অর্ডার করতে চাইলে 'অর্ডার করতে চাই' লিখুন।")
     return ("দুঃখিত, ছবিটি ক্যাটালগের সঙ্গে নিশ্চিতভাবে মেলাতে পারিনি। "
             "আরেকটু স্পষ্ট ছবি পাঠাবেন, অথবা প্রোডাক্টের নামটি লিখবেন? "
             "আমাদের এজেন্টও দেখে জানাচ্ছেন।")

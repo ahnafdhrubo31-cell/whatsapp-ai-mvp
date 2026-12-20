@@ -4,6 +4,8 @@
 প্রথম পছন্দ; না থাকলে OpenAI, তাও না থাকলে mock/rule fallback।
 """
 import base64
+import json
+import re
 import httpx
 from app.ai.llm_client import LLMError, SYSTEM_PROMPT_TEMPLATE, build_catalog_context
 
@@ -73,3 +75,23 @@ class GeminiClient:
                       "(Bengali/English/Banglish). Output only the transcript text."},
              {"inline_data": {"mime_type": mime_type, "data": b64}}],
             temperature=0.0, max_tokens=500)
+
+
+    def normalize_query(self, text: str) -> str:
+        """মেসেজ থেকে ওষুধ/পণ্যের নাম+শক্তি বের করা — খোঁজা ব্যর্থ হলে retry-র জন্য।"""
+        raw = self.generate(
+            [{"text": "Extract the medicine/product name and strength from this "
+                      "customer message (Bengali/English/Banglish). Reply ONLY JSON: "
+                      "{\"name\": \"...\", \"strength\": \"...\"} with English "
+                      "spelling of the brand name. Empty strings if none.\n"
+                      f"Message: {text}"}],
+            temperature=0.0, max_tokens=80)
+        m = re.search(r"\{.*\}", raw, re.S)
+        if not m:
+            return ""
+        try:
+            data = json.loads(m.group(0))
+        except ValueError:
+            return ""
+        return " ".join(str(data.get(k) or "").strip()
+                        for k in ("name", "strength")).strip()
