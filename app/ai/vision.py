@@ -158,7 +158,31 @@ def _vision_result_from_text(content: str) -> VisionResult:
                         label=label, needs_human=False)
 
 
-def get_vision_provider(api_key: str = "", model: str = "gpt-4o"):
+class GeminiVisionProvider:
+    """Gemini দিয়ে ছবি চেনা — একই JSON চুক্তি, একই 0.7 নিয়ম।"""
+    def __init__(self, api_key: str, model: str = "gemini-3.5-flash-lite", http_client=None):
+        from app.ai.gemini_client import GeminiClient
+        self._client = GeminiClient(api_key, model=model, http_client=http_client)
+    def match(self, image_bytes: bytes, filename: str = "") -> VisionResult:
+        if not image_bytes or len(image_bytes) > MAX_IMAGE_BYTES:
+            return VisionResult(matched_sku=None, confidence=0.0,
+                                label="ছবি পাওয়া যায়নি বা অনেক বড়", needs_human=True)
+        prompt = ("Describe this product photo in JSON only, no other text: "
+                  '{"product": "<one of: panjabi, t-shirt, sneakers, handbag, watch, other>", '
+                  '"colour": "<colour>", "description": "<short description>", '
+                  '"confidence": <0.0-1.0>}')
+        try:
+            content = self._client.describe_image(image_bytes, prompt)
+        except Exception:
+            return VisionResult(matched_sku=None, confidence=0.0,
+                                label="ছবি চিনতে সমস্যা হয়েছে — আবার চেষ্টা করুন",
+                                needs_human=True)
+        return _vision_result_from_text(content)
+
+def get_vision_provider(api_key: str = "", model: str = "gpt-4o",
+                        gemini_key: str = "", gemini_model: str = "gemini-3.5-flash-lite"):
+    if gemini_key:
+        return GeminiVisionProvider(gemini_key, model=gemini_model)
     return RealVisionProvider(api_key, model=model) if api_key else MockVisionProvider()
 
 def reply_for_image(result: VisionResult, products) -> str:

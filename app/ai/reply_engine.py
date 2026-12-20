@@ -171,11 +171,10 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
                     products, "কোন প্রোডাক্টটি অর্ডার করতে চান, নামটি লিখুন।"),
                 "intent": intent, "product": None, "handoff": False}
     # অজানা / খোলা প্রশ্ন: কী থাকলে LLM, না থাকলে বা ব্যর্থ হলে হ্যান্ডওভার
-    if settings.OPENAI_API_KEY:
+    if settings.has_llm:
         try:
-            from app.catalog.products import SAMPLE_PRODUCTS as _CATALOG
             llm_reply = generate_with_llm(
-                text, context="", products=_CATALOG, shop_name=shop_name)
+                text, context="", products=products, shop_name=shop_name)
             return {"reply": llm_reply, "intent": "unknown",
                     "product": None, "handoff": False}
         except Exception:
@@ -194,11 +193,16 @@ def generate_with_llm(text: str, context: str = "", products=None,
     """
     from app.ai.llm_client import LLMClient, LLMError, build_catalog_context
 
+    catalog = context or build_catalog_context(products or [], shop_name)
+    if settings.GEMINI_API_KEY:
+        from app.ai.gemini_client import GeminiClient
+        return GeminiClient(api_key=settings.GEMINI_API_KEY,
+                            model=settings.GEMINI_MODEL).chat_reply(
+                                text, shop_name=shop_name, catalog_context=catalog)
     if not settings.OPENAI_API_KEY:
         raise LLMError(
-            "OPENAI_API_KEY সেট করা নেই — .env ফাইলে OPENAI_API_KEY বসান। "
-            "কী কখনো চ্যাটে বা কোডে পাঠাবেন না, শুধু .env-এ রাখুন।")
-    catalog = context or build_catalog_context(products or [], shop_name)
+            "GEMINI_API_KEY/OPENAI_API_KEY কোনোটাই সেট করা নেই — Render-এর "
+            "Environment-এ বসান। কী কখনো চ্যাটে বা কোডে পাঠাবেন না।")
     client = LLMClient(api_key=settings.OPENAI_API_KEY,
                        model=settings.LLM_MODEL)
     return client.chat([

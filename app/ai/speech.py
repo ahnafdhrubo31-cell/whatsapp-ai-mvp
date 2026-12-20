@@ -72,6 +72,23 @@ class RealSTTProvider:
         return Transcript(text=text, ok=True)
 
 
+class GeminiSTTProvider:
+    """Gemini অডিও ইনপুট দিয়ে ভয়েস -> টেক্সট।"""
+    def __init__(self, api_key: str, model: str = "gemini-3.5-flash-lite", http_client=None):
+        from app.ai.gemini_client import GeminiClient
+        self._client = GeminiClient(api_key, model=model, http_client=http_client)
+    def transcribe(self, audio_bytes: bytes, filename: str = "") -> Transcript:
+        if not audio_bytes or len(audio_bytes) > MAX_AUDIO_BYTES:
+            return Transcript(text="", ok=False)
+        try:
+            text = self._client.transcribe_audio(audio_bytes).strip()
+        except Exception:
+            return Transcript(text="", ok=False)
+        return Transcript(text=text, ok=bool(text))
+
 def get_stt_provider(api_key: str = "", preset_text: str = "",
-                     model: str = "whisper-1"):
+                     model: str = "whisper-1", gemini_key: str = "",
+                     gemini_model: str = "gemini-3.5-flash-lite"):
+    if gemini_key:
+        return GeminiSTTProvider(gemini_key, model=gemini_model)
     return RealSTTProvider(api_key, model=model) if api_key else MockSTTProvider(preset_text)
