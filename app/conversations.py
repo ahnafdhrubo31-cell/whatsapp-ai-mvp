@@ -17,6 +17,7 @@ from app.catalog.products import SAMPLE_PRODUCTS, find_product_by_text
 from app.config import settings
 from app.database import SessionLocal
 from app.orders.service import OrderDraft, is_cancel, is_confirm
+from app.shop_context import get_bot_shop_context
 from app.whatsapp.client import WhatsAppClient
 
 # চলমান অর্ডারের খসড়া — MVP-তে ইন-মেমরি (পরে DB/Redis-এ নেওয়া যাবে)
@@ -38,8 +39,15 @@ def _normalize_query_with_gemini(text: str) -> str:
 
 def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) -> str:
     wa_client = wa_client or WhatsAppClient()
-    # আসল প্রোডাক্ট ওয়েবসাইট থেকে (৫ মিনিট ক্যাশ) — সাইট ডাউন থাকলে নমুনা
-    products = website_catalog.get_products()
+    # ড্যাশবোর্ডের সেটিংস: admin shop-এর ওয়েবসাইট URL থাকলে ক্যাটালগ
+    # সেখান থেকেই (env CATALOGUE_URL তখন চলবে না), নলেজ বেসও সেখান থেকে
+    shop_ctx = get_bot_shop_context()
+    if not shop_ctx.is_active:
+        return ""  # দোকান hold/inactive — বট চুপ থাকবে, উত্তর পাঠানো হবে না
+    catalogue_url = shop_ctx.catalogue_url
+    shop_name = shop_ctx.shop_name or settings.SHOP_NAME
+    # আসল প্রোডাক্ট ওয়েবসাইট থেকে (URL-ভিত্তিক ক্যাশ) — সাইট ডাউন থাকলে নমুনা
+    products = website_catalog.get_products(catalogue_url)
     # বাংলা সংখ্যা (০-৯) আগেই ইংরেজিতে বদলে নেওয়া — ফোন, পরিমাণ, সব যাচাইয়ে কাজ করে
     text = normalize_bengali_digits(text or "")
 
@@ -96,7 +104,7 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
             product = find_product_by_text(text, products)
             if not product:
                 # তালিকার নাম ক্যাশের প্রথম ১০টায় না থাকলেও ওয়েবসাইটে খুঁজে অর্ডার শুরু
-                searched = website_catalog.search_website_products(text)
+                searched = website_catalog.search_website_products(text, catalogue_url)
                 if searched:
                     product = find_product_by_text(text, searched) or searched[0]
             if product:
@@ -106,16 +114,22 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
         AWAITING_PRODUCT.discard(wa_id)
         # অন্য কিছু জানতে চাইলে (দাম/ডেলিভারি/...) — সাধারণভাবে উত্তর দেওয়া হবে
 
-    result = generate_reply(text, products, settings.SHOP_NAME)
+    result = generate_reply(text, products, shop_name,
+                            knowledge_text=shop_ctx.knowledge_text,
+                            delivery_inside_dhaka=shop_ctx.delivery_inside_dhaka,
+                            delivery_outside_dhaka=shop_ctx.delivery_outside_dhaka)
     _has_bengali = any("\u0980" <= ch <= "\u09ff" for ch in text)
     if result["intent"] in ("price", "stock", "order") and (_has_bengali or not result["product"]):
         # বানান/ভাষার কারণে মিল না পেলে Gemini দিয়ে নাম+শক্তি বের করে আবার খোঁজা
         normalized = _normalize_query_with_gemini(text)
         if normalized and normalized.lower() not in text.lower():
-            searched = website_catalog.search_website_products(normalized)
+            searched = website_catalog.search_website_products(normalized, catalogue_url)
             combined = searched + [p for p in products
                                    if p.get("sku") not in {x.get("sku") for x in searched}]
-            retry = generate_reply(normalized + " আছে?", combined, settings.SHOP_NAME)
+            retry = generate_reply(normalized + " আছে?", combined, shop_name,
+                                   knowledge_text=shop_ctx.knowledge_text,
+                                   delivery_inside_dhaka=shop_ctx.delivery_inside_dhaka,
+                                   delivery_outside_dhaka=shop_ctx.delivery_outside_dhaka)
             if retry["product"] and not result["product"]:
                 result = retry
     if result["intent"] in ("price", "stock", "order"):
@@ -123,7 +137,7 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
         # (যেমন ক্যাশের "Electric Grinder" বনাম সাইটের "Prestige Electric Grinder",
         # বা "mini" মিলিয়ে "Digital Mini Weighing Scale") — ওয়েবসাইটে আরও
         # শব্দ দিয়ে খুঁজে একসঙ্গে র‍্যাংক করা হয়, তাই সঠিক প্রোডাক্টটাই আসে
-        searched = website_catalog.search_website_products(text)
+        searched = website_catalog.search_website_products(text, catalogue_url)
         if searched:
             seen = set()
             combined = []
@@ -131,7 +145,10 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
                 if p.get("sku") not in seen:
                     seen.add(p.get("sku"))
                     combined.append(p)
-            result = generate_reply(text, combined, settings.SHOP_NAME)
+            result = generate_reply(text, combined, shop_name,
+                                    knowledge_text=shop_ctx.knowledge_text,
+                                    delivery_inside_dhaka=shop_ctx.delivery_inside_dhaka,
+                                    delivery_outside_dhaka=shop_ctx.delivery_outside_dhaka)
     if result["intent"] == "order" and result["product"]:
         ACTIVE_DRAFTS[wa_id] = OrderDraft(result["product"])
         return result["reply"] + " " + ACTIVE_DRAFTS[wa_id].next_question()
@@ -168,7 +185,12 @@ def handle_voice(wa_id: str, audio_bytes: bytes, filename: str = "",
 def handle_incoming(wa_id: str, msg_type: str, body: str = "",
                     media_bytes: bytes = b"", filename: str = "",
                     preset_voice_text: str = "") -> str:
-    """Webhook হ্যান্ডলারের মূল এন্ট্রি — সবসময় টেক্সট উত্তর ফেরত দেয়।"""
+    """Webhook হ্যান্ডলারের মূল এন্ট্রি — টেক্সট উত্তর ফেরত দেয়।
+
+    দোকান hold/inactive হলে খালি "" — webhook তখন কোনো উত্তর পাঠায় না।
+    """
+    if not get_bot_shop_context().is_active:
+        return ""
     if msg_type == "image":
         return handle_image(wa_id, media_bytes, filename)
     if msg_type in ("audio", "voice"):

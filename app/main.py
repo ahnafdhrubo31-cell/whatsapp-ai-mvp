@@ -90,10 +90,12 @@ async def receive_webhook(request: Request):
                 reply = "দুঃখিত, এই ধরনের মেসেজ এখনো সাপোর্ট করা হয় না। টেক্সট, ছবি বা ভয়েস পাঠান।"
             # উত্তর পাঠানো ব্যর্থ হলেও webhook 200 দেবে — না হলে Meta একই
             # মেসেজ ৫ বার পাঠিয়ে লগ ভরে ফেলে; ভুলটা উপরে লগে থাকবে
-            try:
-                wa.send_text(wa_id, reply)
-            except Exception as e:
-                print(f"[webhook] reply failed for {wa_id}: {e}")
+            # খালি reply = দোকান hold/inactive, বট উত্তর দেবে না
+            if reply:
+                try:
+                    wa.send_text(wa_id, reply)
+                except Exception as e:
+                    print(f"[webhook] reply failed for {wa_id}: {e}")
             # ড্যাশবোর্ডে কথোপকথন দেখানোর জন্য মেসেজ সেভ (default shop)
             _log_conversation(wa_id, mtype, incoming_text, reply,
                               m.get("id", ""))
@@ -152,8 +154,9 @@ def _log_conversation(wa_id: str, msg_type: str, incoming: str,
         db.add(models.Message(conversation_id=conv.id, direction="in",
                               msg_type=msg_type, body=incoming,
                               wa_message_id=wa_message_id))
-        db.add(models.Message(conversation_id=conv.id, direction="out",
-                              msg_type="text", body=reply))
+        if reply:  # hold অবস্থায় আসা মেসেজ থাকে, ভুয়া উত্তর নয়
+            db.add(models.Message(conversation_id=conv.id, direction="out",
+                                  msg_type="text", body=reply))
         db.commit()
     except Exception as e:
         db.rollback()

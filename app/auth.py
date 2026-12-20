@@ -152,20 +152,82 @@ def register_user(db: Session, *, name: str, email: str, password: str,
     return user, ""
 
 
-def approve_user(db: Session, user: models.User) -> None:
-    user.status = "approved"
-    user.approved_at = datetime.utcnow()
+def _set_shop_active(db: Session, user: models.User, active: bool) -> None:
     if user.shop_id:
         shop = db.get(models.Shop, user.shop_id)
         if shop:
-            shop.is_active = True
+            shop.is_active = active
+
+
+def revoke_sessions(db: Session, user: models.User) -> None:
+    """সব লগইন সেশন বাতিল — hold/delete-এর পর পুরনো কুকি দিয়ে ঢোকা যাবে না।"""
+    (db.query(models.AuthSession)
+     .filter(models.AuthSession.user_id == user.id)
+     .delete(synchronize_session=False))
+
+
+def approve_user(db: Session, user: models.User) -> None:
+    """অনুমোদন / hold থেকে আবার চালু (reactivate) — দুটোতেই একই।"""
+    user.status = "approved"
+    user.approved_at = datetime.utcnow()
+    _set_shop_active(db, user, True)
     db.commit()
 
 
 def reject_user(db: Session, user: models.User) -> None:
     user.status = "rejected"
-    if user.shop_id:
-        shop = db.get(models.Shop, user.shop_id)
-        if shop:
-            shop.is_active = False
+    _set_shop_active(db, user, False)
+    revoke_sessions(db, user)
+    db.commit()
+
+
+def suspend_user(db: Session, user: models.User) -> None:
+    """Hold — ড্যাশবোর্ড লগইন বন্ধ, দোকান inactive বলে বটও উত্তর দেবে না।"""
+    user.status = "suspended"
+    _set_shop_active(db, user, False)
+    revoke_sessions(db, user)
+    db.commit()
+
+
+def withdraw_user(db: Session, user: models.User) -> None:
+    """অনুমোদন তুলে নেওয়া — আবার pending (অপেক্ষায়), দোকান inactive।"""
+    user.status = "pending"
+    user.approved_at = None
+    _set_shop_active(db, user, False)
+    db.commit()
+
+
+def delete_user(db: Session, user: models.User) -> None:
+    """ব্যবহারকারী + তার দোকান + দোকানের সব ডেটা স্থায়ীভাবে মুছে ফেলা।
+
+    দোকান শুধু তখনই মোছা হয় যখন মালিক এই ব্যবহারকারীই — default/admin
+    দোকান ভুল করে মোছা যাবে না।
+    """
+    shop = db.get(models.Shop, user.shop_id) if user.shop_id else None
+    own_shop = shop if shop is not None and shop.owner_user_id == user.id else None
+    revoke_sessions(db, user)
+    if own_shop is not None:
+        shop_id = own_shop.id
+        order_ids = [row[0] for row in db.query(models.Order.id)
+                     .filter(models.Order.shop_id == shop_id).all()]
+        if order_ids:
+            (db.query(models.Shipment)
+             .filter(models.Shipment.order_id.in_(order_ids))
+             .delete(synchronize_session=False))
+        conv_ids = [row[0] for row in db.query(models.Conversation.id)
+                    .filter(models.Conversation.shop_id == shop_id).all()]
+        if conv_ids:
+            (db.query(models.Message)
+             .filter(models.Message.conversation_id.in_(conv_ids))
+             .delete(synchronize_session=False))
+        for model in (models.Order, models.Conversation, models.FollowUp,
+                      models.Customer, models.Product):
+            (db.query(model).filter(model.shop_id == shop_id)
+             .delete(synchronize_session=False))
+        # users <-> shops চক্র ভাঙা, তারপর দুটোই মোছা
+        user.shop_id = None
+        own_shop.owner_user_id = None
+        db.flush()
+        db.delete(own_shop)
+    db.delete(user)
     db.commit()

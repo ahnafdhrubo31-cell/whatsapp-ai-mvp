@@ -31,7 +31,8 @@ class User(Base):
     email = Column(String(200), unique=True, nullable=False)
     password_hash = Column(String(300), nullable=False)  # pbkdf2, আসল পাসওয়ার্ড নয়
     role = Column(String(20), default="owner")  # admin / owner
-    status = Column(String(20), default="pending")  # pending / approved / rejected
+    # pending / approved / rejected / suspended (hold)
+    status = Column(String(20), default="pending")
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     approved_at = Column(DateTime, nullable=True)
