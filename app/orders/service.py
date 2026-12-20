@@ -247,7 +247,8 @@ class OrderDraft:
             qty = int(m.group(0)) if m else 0
             if qty < 1 or qty > 20:
                 return ("পরিমাণটি ১ থেকে ২০-এর মধ্যে সংখ্যায় লিখুন।", "collecting")
-            if qty > self.product["stock"]:
+            stock = self.product.get("stock")
+            if stock is not None and qty > stock:
                 return (f"দুঃখিত, স্টকে {self.product['stock']}টি আছে। এর মধ্যে পরিমাণ লিখুন।", "collecting")
             self.data["quantity"] = qty
         elif step == "variant":
