@@ -53,6 +53,93 @@ def _tokens(text: str) -> list:
     return _TOKEN_RE.findall((text or "").translate(_BN_DIGITS).lower())
 
 
+# ------------------------------------------------- বাংলা <-> ইংরেজি নাম মেলানো
+# ক্রেতা বাংলায় (মোনাস) লিখলেও সাইটের ইংরেজি নাম (Monas) মিলবে, আবার
+# সাইটে বাংলা নাম থাকলে ইংরেজি/Banglish খোঁজেও মিলবে — দুই দিকেই
+# নামকে একই ল্যাটিন ধ্বনি-রূপে বদলে তুলনা করা হয়।
+_BN_CONSONANTS = {
+    "ক": "k", "খ": "kh", "গ": "g", "ঘ": "gh", "ঙ": "ng", "চ": "ch",
+    "ছ": "chh", "জ": "j", "ঝ": "jh", "ঞ": "n", "ট": "t", "ঠ": "th",
+    "ড": "d", "ঢ": "dh", "ণ": "n", "ত": "t", "থ": "th", "দ": "d",
+    "ধ": "dh", "ন": "n", "প": "p", "ফ": "f", "ব": "b", "ভ": "bh",
+    "ম": "m", "য": "j", "র": "r", "ল": "l", "শ": "sh", "ষ": "sh",
+    "স": "s", "হ": "h", "ড়": "r", "ঢ়": "rh", "য়": "y", "ৎ": "t",
+}
+_BN_VOWELS = {"অ": "o", "আ": "a", "ই": "i", "ঈ": "i", "উ": "u",
+              "ঊ": "u", "ঋ": "ri", "এ": "e", "ঐ": "oi", "ও": "o",
+              "ঔ": "ou"}
+_BN_MATRAS = {"া": "a", "ি": "i", "ী": "i", "ু": "u", "ূ": "u",
+              "ৃ": "ri", "ে": "e", "ৈ": "oi", "ো": "o", "ৌ": "ou"}
+# পরিচিত ওষুধ/শব্দ — নিয়মে না মিললে অভিধান
+_TRANSLIT_DICT = {
+    "মোনাস": "monas", "নাপা": "napa", "ম্যাক্সপ্রো": "maxpro",
+    "ম্যাক্সপ্র": "maxpro", "প্যারাসিটামল": "paracetamol",
+    "সেকলো": "seclo", "এসকিটালোপ্রাম": "escitalopram",
+    "ওমিপ্রাজল": "omeprazole", "ইসোমিপ্রাজল": "esomeprazole",
+    "অ্যান্টিবায়োটিক": "antibiotic", "ট্যাবলেট": "tablet",
+    "ক্যাপসুল": "capsule", "সিরাপ": "syrup", "মধু": "honey",
+}
+
+
+def bengali_to_latin(word: str) -> str:
+    """বাংলা শব্দ -> ল্যাটিন ধ্বনি-রূপ (মোনাস->monas, ম্যাক্সপ্রো->myakspro)।"""
+    word = (word or "").strip().lower()
+    if word in _TRANSLIT_DICT:
+        return _TRANSLIT_DICT[word]
+    out, i, pending = [], 0, False  # pending = ব্যঞ্জনের অন্তর্নিহিত 'o' বাকি
+    while i < len(word):
+        ch = word[i]
+        if ch in _BN_CONSONANTS:
+            if pending:
+                out.append("o")
+            out.append(_BN_CONSONANTS[ch])
+            pending = True
+        elif ch in _BN_MATRAS:
+            out.append(_BN_MATRAS[ch])
+            pending = False
+        elif ch in _BN_VOWELS:
+            if pending:
+                out.append("o")
+            out.append(_BN_VOWELS[ch])
+            pending = False
+        elif ch == "্":  # হসন্ত — অন্তর্নিহিত স্বর নেই
+            pending = False
+        elif ch in "ংঃঁ":
+            if pending:
+                out.append("o")
+            out.append("ng" if ch == "ং" else "")
+            pending = False
+        elif ch.isascii():
+            if pending:
+                out.append("o")
+            out.append(ch)
+            pending = False
+        i += 1
+    # শেষ ব্যঞ্জনের অন্তর্নিহিত স্বর সাধারণত উচ্চারিত হয় না (মোনাস=monas)
+    return "".join(out)
+
+
+def _phonetic_key(word: str) -> str:
+    """দুই লিপির নাম একই চাবিতে — ph=f, x=ks, c=k, দ্বিত্ব সরল।"""
+    w = bengali_to_latin(word) if re.search(r"[\u0980-\u09FF]", word or "") else (word or "").lower()
+    w = w.replace("ph", "f").replace("x", "ks").replace("c", "k")
+    w = w.replace("myaks", "maks").replace("ya", "a")
+    w = re.sub(r"(.)\1+", r"\1", w)
+    w = re.sub(r"[^a-z0-9]", "", w)
+    return w
+
+
+def transliterated_tokens(text: str) -> list:
+    """টোকেন + তাদের ধ্বনি-রূপ — index ও query দুই দিকেই ব্যবহার হয়।"""
+    out = []
+    for tok in _tokens(text):
+        out.append(tok)
+        key = _phonetic_key(tok)
+        if key and key != tok and key not in out:
+            out.append(key)
+    return out
+
+
 def extract_query_words(text: str) -> list:
     """মেসেজ থেকে খোঁজার শব্দ — ছোট/অপ্রাসঙ্গিক/ধরনের শব্দ বাদ।"""
     out = []
@@ -62,6 +149,9 @@ def extract_query_words(text: str) -> list:
         if len(w) < 3 and not w[0].isdigit():
             continue
         out.append(w)
+        key = _phonetic_key(w)
+        if key and key != w and key not in out and len(key) >= 3:
+            out.append(key)
     return out
 
 
@@ -73,7 +163,7 @@ def _product_text(product) -> str:
 
 
 def _product_tokens(product_text: str) -> list:
-    return _tokens(product_text)
+    return transliterated_tokens(product_text)
 
 
 def _match_quality(query_word: str, product_tokens) -> float:

@@ -13,7 +13,8 @@ import time
 import httpx
 
 from app.catalog import crawler
-from app.catalog.products import QUERY_STOP_WORDS, SAMPLE_PRODUCTS, rank_products_by_text
+from app.catalog.products import (QUERY_STOP_WORDS, SAMPLE_PRODUCTS,
+                                  bengali_to_latin, rank_products_by_text)
 from app.config import settings
 
 CACHE_TTL_SECONDS = 300  # ৫ মিনিট
@@ -133,11 +134,14 @@ def _search_queries(text: str) -> tuple:
         if len(w) < 3 or w.lower() in _STOP_WORDS or w in base:
             continue
         base.append(w)
+        latin = bengali_to_latin(w)
+        if latin and latin != w.lower() and latin not in base:
+            base.append(latin)  # মোনাস -> monas, সাইটে ইংরেজি নামে খোঁজ
         if len(w) >= 4:
             stem = w[:-1]
             if len(stem) >= 3 and stem not in base and stem not in stems:
                 stems.append(stem)
-    return base[:4], stems[:4]
+    return base[:6], stems[:4]
 
 
 def search_website_products(text: str) -> list:
@@ -155,12 +159,13 @@ def search_website_products(text: str) -> list:
             found = rank_products_by_text(text, catalogue)
             if found:
                 return found[:20]
-            # ২) ক্যাশে নেই — সাইটের নিজের সার্চ পেজ দিয়ে চেষ্টা
-            words, _stems = _search_queries(text)
-            for word in words[:2]:
-                live = crawler.search_live(settings.CATALOGUE_URL, word)
-                if live:
-                    return live[:20]
+        # ২) ক্যাশে নেই (বা ক্রল এখনো চলছে) — সাইটের নিজের live search
+        words, _stems = _search_queries(text)
+        for word in words[:2]:
+            live = crawler.search_live(settings.CATALOGUE_URL, word)
+            if live:
+                ranked = rank_products_by_text(text, live)
+                return (ranked or live)[:20]
     # ৩) /wa-products API q-সার্চ (fallback)
     words, stems = _search_queries(text)
     found = _search_with_words(words)

@@ -15,6 +15,7 @@ import hashlib
 import html as html_lib
 import json
 import re
+import threading
 import time
 from urllib.parse import quote_plus, urljoin, urlparse
 
@@ -103,7 +104,7 @@ def _fetch(url: str, params=None):
     try:
         resp = http_get(url, params=params, timeout=REQUEST_TIMEOUT,
                         follow_redirects=True,
-                        headers={"User-Agent": USER_AGENT})
+                        headers={"User-Agent": USER_AGENT, "X-Requested-With": "XMLHttpRequest", "Accept": "application/json, text/html"})
         if getattr(resp, "status_code", 200) >= 400:
             return None
         return resp
@@ -376,8 +377,27 @@ def crawl_catalogue(base_url: str, max_pages: int | None = None) -> list:
     return _dedupe(products)
 
 
+_refreshing: set[str] = set()
+_refresh_lock = threading.Lock()
+
+
+def _refresh_catalogue(base: str) -> None:
+    try:
+        products = crawl_catalogue(base)
+        if products:
+            _cache[base] = (time.monotonic(), products)
+    finally:
+        with _refresh_lock:
+            _refreshing.discard(base)
+
+
 def get_catalogue(base_url: str | None = None, force: bool = False) -> list:
-    """ক্যাশসহ ক্যাটালগ — CATALOGUE_CACHE_HOURS ঘণ্টা পর আবার ক্রল।"""
+    """ক্যাশসহ ক্যাটালগ — ক্রল পেছনে চলে, প্রথম উত্তর আটকায় না।
+
+    ক্যাশ না থাকলে/পুরনো হলে background thread-এ ক্রল শুরু হয়; ততক্ষণ
+    পুরনো ক্যাশ (বা খালি) ফেরত যায় — live search তখন কাজ করে।
+    force=True হলে আগের মতো সামনে ক্রল (পরীক্ষা/ম্যানুয়াল refresh)।
+    """
     base = (base_url or settings.CATALOGUE_URL or "").strip().rstrip("/")
     if not base:
         return []
@@ -386,35 +406,112 @@ def get_catalogue(base_url: str | None = None, force: bool = False) -> list:
     hit = _cache.get(base)
     if hit and not force and now - hit[0] < ttl:
         return list(hit[1])
-    products = crawl_catalogue(base)
-    if products:
-        _cache[base] = (now, products)
-        return list(products)
-    # ক্রল ব্যর্থ — পুরনো ক্যাশ থাকলে সেটাই (বট চুপ করবে না)
+    if force:
+        products = crawl_catalogue(base)
+        if products:
+            _cache[base] = (now, products)
+            return list(products)
+        return list(hit[1]) if hit else []
+    with _refresh_lock:
+        if base not in _refreshing:
+            _refreshing.add(base)
+            threading.Thread(target=_refresh_catalogue, args=(base,),
+                             daemon=True).start()
     return list(hit[1]) if hit else []
 
 
 # ------------------------------------------------------------- live search
+# JSON autocomplete endpoint — অনেক Laravel দোকানে /livesearch?keyword=
+# ({"html": "...ls-card..."}) বা /api/search?q= ধরনের থাকে
+_JSON_SEARCH_PATTERNS = (
+    "/livesearch?keyword={q}", "/live-search?keyword={q}",
+    "/api/search?q={q}", "/api/products/search?q={q}",
+    "/search/suggestions?q={q}", "/search/autocomplete?q={q}",
+    "/autocomplete?q={q}",
+)
 _SEARCH_PATTERNS = (
     "/search?q={q}", "/shop?search={q}", "/products?search={q}",
     "/search?query={q}", "/?s={q}&post_type=product",
 )
+_LS_NAME_RE = re.compile(r'class="ls-name"[^>]*>(.*?)</', re.I | re.S)
+_LS_PRICE_RE = re.compile(r'class="ls-new"[^>]*>(.*?)</', re.I | re.S)
+_LS_OLD_RE = re.compile(r'class="ls-old"[^>]*>(.*?)</', re.I | re.S)
+
+
+def _parse_search_html(page_html: str, page_url: str) -> list:
+    """autocomplete HTML কার্ড (ls-name/ls-new) + সাধারণ কার্ড।"""
+    products = parse_html_products(page_html, page_url)
+    names = [_clean_text(n) for n in _LS_NAME_RE.findall(page_html or "")]
+    prices = _LS_PRICE_RE.findall(page_html or "")
+    olds = _LS_OLD_RE.findall(page_html or "")
+    hrefs = re.findall(r'href=["\']([^"\']+)["\'][^>]*class="ls-main"'
+                       r'|class="ls-main"[^>]*href=["\']([^"\']+)["\']',
+                       page_html or "", re.I)
+    for i, name in enumerate(names):
+        if i >= len(prices):
+            break
+        href = ""
+        if i < len(hrefs):
+            href = hrefs[i][0] or hrefs[i][1]
+        product = _make_product(
+            name, _clean_text(prices[i]),
+            url=urljoin(page_url, html_lib.unescape(href)) if href else "",
+            mrp=_clean_text(olds[i]) if i < len(olds) else None)
+        if product:
+            products.append(product)
+    return _dedupe(products)
+
+
+def _json_products(node, base: str, out: list) -> None:
+    if isinstance(node, list):
+        for child in node:
+            _json_products(child, base, out)
+        return
+    if not isinstance(node, dict):
+        return
+    if isinstance(node.get("html"), str):
+        out.extend(_parse_search_html(node["html"], base))
+    name = node.get("name") or node.get("title") or node.get("product_name")
+    price = node.get("price") or node.get("sale_price") or node.get("selling_price")
+    if name and price is not None:
+        url = node.get("url") or node.get("link") or node.get("permalink") or ""
+        product = _make_product(name, price, url=urljoin(base, str(url)),
+                                image=node.get("image") or node.get("thumbnail") or "",
+                                mrp=node.get("mrp") or node.get("regular_price"))
+        if product:
+            out.append(product)
+    for value in node.values():
+        if isinstance(value, (dict, list)):
+            _json_products(value, base, out)
 
 
 def search_live(base_url: str, query: str) -> list:
-    """সাইটের নিজের সার্চ পেজ দিয়ে খোঁজা — ক্যাশে না থাকা পণ্যের জন্য।"""
+    """সাইটের নিজের সার্চ দিয়ে খোঁজা — JSON autocomplete আগে, তারপর পেজ।"""
     base = (base_url or "").strip().rstrip("/")
     if not base or not query:
         return []
     if not base.startswith(("http://", "https://")):
         base = "https://" + base
+    q = query.lower()
+    for pattern in _JSON_SEARCH_PATTERNS:
+        url = base + pattern.format(q=quote_plus(query))
+        resp = _fetch(url)
+        if resp is None:
+            continue
+        products: list = []
+        try:
+            _json_products(resp.json(), base, products)
+        except Exception:
+            products = _parse_search_html(resp.text, url)
+        # সার্চ অনেক সময় অপ্রাসঙ্গিক ফল দেয় — নামে শব্দ মিললেই নেওয়া হয়
+        products = [p for p in _dedupe(products) if q in p["name"].lower()]
+        if products:
+            return products
     for pattern in _SEARCH_PATTERNS:
         url = base + pattern.format(q=quote_plus(query))
         page_html = _fetch_text(url)
         if page_html:
-            products = parse_html_products(page_html, url)
-            # কিছু সাইট সার্চ উপেক্ষা করে পুরো listing দেয় — নামে শব্দ মিললেই নেওয়া হয়
-            q = query.lower()
+            products = _parse_search_html(page_html, url)
             products = [p for p in products if q in p["name"].lower()]
             if products:
                 return _dedupe(products)
