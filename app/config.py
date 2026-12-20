@@ -16,6 +16,8 @@ class Settings:
 
     # AI / LLM — খালি থাকলে রুল-ভিত্তিক রিপ্লাই ইঞ্জিন চলে
     OPENAI_API_KEY: str = _env("OPENAI_API_KEY")
+    GEMINI_API_KEY: str = _env("GEMINI_API_KEY")
+    GEMINI_MODEL: str = _env("GEMINI_MODEL", "gemini-3.5-flash-lite")
     LLM_MODEL: str = _env("LLM_MODEL", "gpt-4o-mini")
     VISION_MODEL: str = _env("VISION_MODEL", "gpt-4o")
     STT_MODEL: str = _env("STT_MODEL", "whisper-1")
@@ -49,6 +51,14 @@ class Settings:
 
     @property
     def has_llm(self) -> bool:
-        return bool(self.OPENAI_API_KEY)
+        return bool(self.GEMINI_API_KEY or self.OPENAI_API_KEY)
+
+    @property
+    def ai_provider(self) -> str:
+        if self.GEMINI_API_KEY:
+            return "gemini"
+        if self.OPENAI_API_KEY:
+            return "openai"
+        return "mock"
 
 settings = Settings()
