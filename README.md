@@ -118,3 +118,15 @@ curl http://127.0.0.1:8000/debug/outbox   # কী উত্তর গেল ত
 5. WhatsApp-এ পরীক্ষা: খোলা প্রশ্ন (যেমন "দোকান কখন খোলে?"), একটা ভয়েস মেসেজ, একটা প্রোডাক্টের ছবি পাঠিয়ে দেখুন।
 
 মনে রাখবেন: Gemini ফ্রি স্তরে দিনে সীমিত ব্যবহার (Flash-Lite-এ দিনে ৫০০ বার) — POS-এর ইনভয়েস স্ক্যানও একই key ব্যবহার করে, দুটো মিলে সীমা পার হলে AI উত্তর বন্ধ হয়ে রুল ইঞ্জিন/হ্যান্ডওভারে ফিরে যাবে, বট থামবে না।
+
+## URL-only ক্যাটালগ সিঙ্ক (2026-12-20)
+
+ক্লায়েন্টের ওয়েবসাইটে কোনো কোড বসাতে হয় না — শুধু URL দিলেই বট পণ্য পড়ে নেয়।
+Render Environment-এ বসান: `CATALOGUE_URL=https://kopotakkhopharma.com`
+(ঐচ্ছিক: `CATALOGUE_MAX_PAGES=30`, `CATALOGUE_CACHE_HOURS=6`)।
+ক্রলার এই ক্রমে চেষ্টা করে: WooCommerce Store API → listing পেজ + pagination
+(HTML কার্ড/JSON-LD) → sitemap-এর প্রোডাক্ট পেজ। ক্রলে পণ্য না পেলে
+`CATALOGUE_API_URL` (/wa-products JSON) fallback চলে, তাও না পেলে নমুনা ক্যাটালগ।
+লাইভ পরীক্ষা (৩ পেজ): kopotakkhopharma.com থেকে ১০৮ পণ্য (সব দামসহ),
+kopotakkhomart.com থেকে ২৯ পণ্য (সব দামসহ)। ফার্মা সাইটে মোট ~৪২৪ listing
+পেজ আছে — `CATALOGUE_MAX_PAGES` বাড়ালে বেশি পণ্য আসবে, ক্রল ধীর হবে।
