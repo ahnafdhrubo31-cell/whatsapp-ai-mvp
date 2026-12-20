@@ -29,6 +29,11 @@ class Settings:
         "STEADFAST_BASE_URL", "https://portal.steadfast.com.bd/api/v1"
     )
 
+    # ড্যাশবোর্ড admin — এই ইমেইলে রেজিস্ট্রেশন করলেই admin + auto-approved।
+    # খালি থাকলে সবার প্রথম রেজিস্ট্রেশনকারীই admin হয় (bootstrap)।
+    ADMIN_EMAIL: str = _env("ADMIN_EMAIL").lower()
+    SESSION_DAYS: int = int(_env("SESSION_DAYS", "30") or 30)
+
     DATABASE_URL: str = _env("DATABASE_URL", f"sqlite:///{BASE_DIR}/mvp.db")
     MOCK_MODE: str = _env("MOCK_MODE", "true").lower()  # "true" = আসল API কল নয়
     SHOP_NAME: str = _env("SHOP_NAME", "ধ্রুব শপ")

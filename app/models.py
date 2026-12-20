@@ -5,12 +5,45 @@ from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, St
 from app.database import Base
 
 class Shop(Base):
+    """প্রতিটা গ্রাহক-দোকান (tenant)। ড্যাশবোর্ডের সেটিংস এখানেই থাকে।"""
     __tablename__ = "shops"
     id = Column(Integer, primary_key=True)
     name = Column(String(200), default="ধ্রুব শপ")
-    whatsapp_phone_number_id = Column(String(100), default="")
-    # Steadfast কী এখানে রাখা হয় না — .env / সিক্রেট স্টোরে থাকে (প্ল্যান §১৩)
+    owner_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    website_url = Column(String(500), default="")  # URL-only ক্যাটালগ সিঙ্ক
+    whatsapp_number = Column(String(30), default="")  # দোকানের WhatsApp নম্বর
+    whatsapp_phone_number_id = Column(String(100), default="")  # Meta Phone ID
+    delivery_inside_dhaka = Column(Float, default=60)
+    delivery_outside_dhaka = Column(Float, default=120)
+    # দোকানের নিজের Steadfast কী — ড্যাশবোর্ডে বসায়, পেজে কখনো পুরোটা দেখানো হয় না
+    steadfast_api_key = Column(Text, default="")
+    steadfast_secret_key = Column(Text, default="")
+    knowledge_text = Column(Text, default="")  # FAQ / দোকানের তথ্য (নলেজ বেস)
+    is_active = Column(Boolean, default=True)  # admin approve না করলে False
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class User(Base):
+    """ড্যাশবোর্ড ব্যবহারকারী — রেজিস্ট্রেশন -> admin approve -> ড্যাশবোর্ড।"""
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), default="")
+    email = Column(String(200), unique=True, nullable=False)
+    password_hash = Column(String(300), nullable=False)  # pbkdf2, আসল পাসওয়ার্ড নয়
+    role = Column(String(20), default="owner")  # admin / owner
+    status = Column(String(20), default="pending")  # pending / approved / rejected
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    approved_at = Column(DateTime, nullable=True)
+
+
+class AuthSession(Base):
+    """লগইন সেশন — কুকিতে আসল টোকেন, DB-তে শুধু তার hash।"""
+    __tablename__ = "auth_sessions"
+    token_hash = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
 
 class Product(Base):
     __tablename__ = "products"
