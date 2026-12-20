@@ -31,6 +31,32 @@ REQUEST_TIMEOUT = 12.0
 POLITE_DELAY_SECONDS = 0.4
 
 _cache: dict[str, tuple[float, list]] = {}
+# URL বদলালে পুরনো background ক্রল যেন ক্যাশ আবার না ভরে — generation মিললেই লেখা হয়
+_cache_generations: dict[str, int] = {}
+
+
+def normalize_base_url(url: str | None) -> str:
+    """ক্যাটালগ URL-এর একক রূপ — ক্যাশের চাবি হিসেবেও এটাই চলে।
+
+    "kopotakkhomart.com/", "https://KopotakkhoMart.com" — দুটোই একই
+    চাবি পাবে, তাই একই সাইটের ক্যাশ দুই জায়গায় ভাগ হয় না।
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    if not raw.startswith(("http://", "https://")):
+        raw = "https://" + raw
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return ""
+    scheme = (parsed.scheme or "https").lower()
+    port = parsed.port
+    if port and not ((scheme == "https" and port == 443)
+                     or (scheme == "http" and port == 80)):
+        host = f"{host}:{port}"
+    path = (parsed.path or "").rstrip("/")
+    return f"{scheme}://{host}{path}"
 
 _BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 _PRICE_RE = re.compile(r"(?:৳|Tk\.?|BDT|টাকা)\s*([\d,]+(?:\.\d{1,2})?)", re.I)
@@ -344,11 +370,9 @@ def _listing_urls(base: str, max_pages: int) -> list:
 
 def crawl_catalogue(base_url: str, max_pages: int | None = None) -> list:
     """ওয়েবসাইট URL থেকে পুরো ক্যাটালগ (সীমার মধ্যে) — ব্যর্থ হলে খালি।"""
-    base = (base_url or "").strip().rstrip("/")
+    base = normalize_base_url(base_url)
     if not base:
         return []
-    if not base.startswith(("http://", "https://")):
-        base = "https://" + base
     if max_pages is None:
         max_pages = settings.CATALOGUE_MAX_PAGES
 
@@ -381,10 +405,10 @@ _refreshing: set[str] = set()
 _refresh_lock = threading.Lock()
 
 
-def _refresh_catalogue(base: str) -> None:
+def _refresh_catalogue(base: str, generation: int = 0) -> None:
     try:
         products = crawl_catalogue(base)
-        if products:
+        if products and _cache_generations.get(base, 0) == generation:
             _cache[base] = (time.monotonic(), products)
     finally:
         with _refresh_lock:
@@ -398,7 +422,7 @@ def get_catalogue(base_url: str | None = None, force: bool = False) -> list:
     পুরনো ক্যাশ (বা খালি) ফেরত যায় — live search তখন কাজ করে।
     force=True হলে আগের মতো সামনে ক্রল (পরীক্ষা/ম্যানুয়াল refresh)।
     """
-    base = (base_url or settings.CATALOGUE_URL or "").strip().rstrip("/")
+    base = normalize_base_url(base_url or settings.CATALOGUE_URL)
     if not base:
         return []
     ttl = settings.CATALOGUE_CACHE_HOURS * 3600
@@ -415,8 +439,10 @@ def get_catalogue(base_url: str | None = None, force: bool = False) -> list:
     with _refresh_lock:
         if base not in _refreshing:
             _refreshing.add(base)
-            threading.Thread(target=_refresh_catalogue, args=(base,),
-                             daemon=True).start()
+            threading.Thread(
+                target=_refresh_catalogue,
+                args=(base, _cache_generations.get(base, 0)),
+                daemon=True).start()
     return list(hit[1]) if hit else []
 
 
@@ -487,11 +513,9 @@ def _json_products(node, base: str, out: list) -> None:
 
 def search_live(base_url: str, query: str) -> list:
     """সাইটের নিজের সার্চ দিয়ে খোঁজা — JSON autocomplete আগে, তারপর পেজ।"""
-    base = (base_url or "").strip().rstrip("/")
+    base = normalize_base_url(base_url)
     if not base or not query:
         return []
-    if not base.startswith(("http://", "https://")):
-        base = "https://" + base
     q = query.lower()
     for pattern in _JSON_SEARCH_PATTERNS:
         url = base + pattern.format(q=quote_plus(query))
@@ -519,6 +543,18 @@ def search_live(base_url: str, query: str) -> list:
     return []
 
 
-def clear_catalogue_cache() -> None:
-    """ক্যাশ খালি করা — পরীক্ষার জন্য।"""
-    _cache.clear()
+def clear_catalogue_cache(base_url: str | None = None) -> None:
+    """ক্যাশ খালি করা — URL দিলে শুধু ওই সাইটেরটাই, না দিলে সব।
+
+    ড্যাশবোর্ডে ওয়েবসাইট URL বদলালে পুরনো+নতুন দুটোই খালি করা হয়,
+    যাতে পরের মেসেজেই নতুন সাইট থেকে ক্রল শুরু হয়।
+    """
+    if base_url is None:
+        for key in list(_cache):
+            _cache_generations[key] = _cache_generations.get(key, 0) + 1
+        _cache.clear()
+        return
+    base = normalize_base_url(base_url)
+    if base:
+        _cache_generations[base] = _cache_generations.get(base, 0) + 1
+        _cache.pop(base, None)

@@ -1,7 +1,8 @@
 """ওয়েবসাইটের আসল প্রোডাক্ট — URL-only সিঙ্ক আগে, API fallback পরে।
 
-প্রথম পথ: CATALOGUE_URL (ডিফল্ট kopotakkhopharma.com) থেকে ক্রলার পণ্য
-পড়ে (crawler.py) — ক্লায়েন্টের সাইটে কোনো কোড বসাতে হয় না।
+প্রথম পথ: ড্যাশবোর্ডে admin-এর বসানো ওয়েবসাইট URL থেকে ক্রলার পণ্য
+পড়ে (crawler.py); ড্যাশবোর্ডে URL না থাকলে CATALOGUE_URL env
+(ডিফল্ট kopotakkhopharma.com) চলে — ক্লায়েন্টের সাইটে কোড বসাতে হয় না।
 ক্রলে পণ্য না পেলে দ্বিতীয় পথ: CATALOGUE_API_URL / WEBSITE_PRODUCTS_URL
 (/wa-products JSON, ?q=<খোঁজ>, সর্বোচ্চ ১০টি)। তাও না পেলে নমুনা
 ক্যাটালগ (SAMPLE_PRODUCTS) — বট কখনো চুপ করে যাবে না।
@@ -16,6 +17,8 @@ from app.catalog import crawler
 from app.catalog.products import (QUERY_STOP_WORDS, SAMPLE_PRODUCTS,
                                   bengali_to_latin, rank_products_by_text)
 from app.config import settings
+from app.shop_context import effective_catalogue_url
+from urllib.parse import urlparse
 
 CACHE_TTL_SECONDS = 300  # ৫ মিনিট
 
@@ -99,21 +102,46 @@ def fetch_website_products(query: str | None = None) -> list:
     return [p for p in (map_website_product(x) for x in data) if p is not None]
 
 
-def get_products() -> list:
-    """সক্রিয় প্রোডাক্ট তালিকা — URL ক্রল আগে, API fallback, তারপর নমুনা।"""
-    # ১) URL-only ক্রল (নিজের ঘণ্টা-ভিত্তিক ক্যাশ আছে)
-    if settings.CATALOGUE_URL:
-        items = crawler.get_catalogue()
+def _api_fallback_allowed(catalogue_url: str) -> bool:
+    """API fallback অন্য দোকানের পণ্য এনে দেবে না।
+
+    ড্যাশবোর্ডের URL env থেকে আলাদা হলে /wa-products fallback শুধু
+    তখনই চলবে যখন API-টা ওই একই সাইটের (যেমন Mart URL বসালে
+    Mart-এরই /wa-products) অথবা CATALOGUE_API_URL স্পষ্টভাবে বসানো।
+    """
+    if settings.CATALOGUE_API_URL:
+        return True
+    env_url = effective_catalogue_url(settings.CATALOGUE_URL)
+    if catalogue_url == env_url:
+        return True
+    api_host = urlparse(settings.WEBSITE_PRODUCTS_URL).hostname or ""
+    return bool(api_host) and api_host == (urlparse(catalogue_url).hostname or "")
+
+
+def get_products(catalogue_url: str | None = None) -> list:
+    """সক্রিয় প্রোডাক্ট তালিকা — URL ক্রল আগে, API fallback, তারপর নমুনা।
+
+    catalogue_url না দিলে ড্যাশবোর্ডের URL (admin shop) আগে, না
+    থাকলে CATALOGUE_URL env — অর্থাৎ ড্যাশবোর্ডে Mart বসালে বট
+    Mart থেকেই উত্তর দেবে, Pharma থেকে নয়।
+    """
+    url = effective_catalogue_url(catalogue_url)
+    # ১) URL-only ক্রল (নিজের ঘণ্টা-ভিত্তিক, URL-ভিত্তিক ক্যাশ আছে)
+    if url:
+        items = crawler.get_catalogue(url)
         if items:
             return items
-    # ২) /wa-products API (৫ মিনিট ক্যাশে)
+    if not _api_fallback_allowed(url):
+        return list(SAMPLE_PRODUCTS)
+    # ২) /wa-products API (৫ মিনিট ক্যাশে, চাবিতে URL — সাইট বদলালে পুরনো আসবে না)
     now = time.monotonic()
-    hit = _cache.get("")
+    key = f"{url}|api"
+    hit = _cache.get(key)
     if hit and now - hit[0] < CACHE_TTL_SECONDS:
         return list(hit[1])
     items = fetch_website_products()
     if items:
-        _cache[""] = (now, items)
+        _cache[key] = (now, items)
         return list(items)
     return list(SAMPLE_PRODUCTS)
 
@@ -144,7 +172,7 @@ def _search_queries(text: str) -> tuple:
     return base[:6], stems[:4]
 
 
-def search_website_products(text: str) -> list:
+def search_website_products(text: str, catalogue_url: str | None = None) -> list:
     """ক্যাশের প্রথম ১০টার বাইরের প্রোডাক্ট খোঁজা — মেসেজের কয়েকটি শব্দ দিয়ে q সার্চ।
 
     একটাই শব্দে ভরসা করা যায় না (?q=cooker খালি আসে, যদিও কুকার আছে) —
@@ -152,9 +180,10 @@ def search_website_products(text: str) -> list:
     (একই SKU) বাদ দেওয়া হয়। মূল শব্দে কিছু না পেলে স্টেম দিয়ে চেষ্টা
     করা হয়। কিছু না পেলে খালি তালিকা। q-এর উত্তরও ৫ মিনিট ক্যাশে থাকে।
     """
+    url = effective_catalogue_url(catalogue_url)
     # ১) ক্রল করা ক্যাটালগে স্থানীয় খোঁজ (সাইটে কল ছাড়াই)
-    if settings.CATALOGUE_URL:
-        catalogue = crawler.get_catalogue()
+    if url:
+        catalogue = crawler.get_catalogue(url)
         if catalogue:
             found = rank_products_by_text(text, catalogue)
             if found:
@@ -162,24 +191,26 @@ def search_website_products(text: str) -> list:
         # ২) ক্যাশে নেই (বা ক্রল এখনো চলছে) — সাইটের নিজের live search
         words, _stems = _search_queries(text)
         for word in words[:2]:
-            live = crawler.search_live(settings.CATALOGUE_URL, word)
+            live = crawler.search_live(url, word)
             if live:
                 ranked = rank_products_by_text(text, live)
                 return (ranked or live)[:20]
-    # ৩) /wa-products API q-সার্চ (fallback)
+    # ৩) /wa-products API q-সার্চ (fallback — অন্য দোকানেরটা নয়)
+    if not _api_fallback_allowed(url):
+        return []
     words, stems = _search_queries(text)
-    found = _search_with_words(words)
+    found = _search_with_words(words, url)
     if not found:
-        found = _search_with_words(stems)
+        found = _search_with_words(stems, url)
     return found
 
 
-def _search_with_words(queries) -> list:
+def _search_with_words(queries, catalogue_url: str = "") -> list:
     """কয়েকটি q শব্দ দিয়ে খুঁজে সব ফল এক করা — ডুপ্লিকেট বাদ।"""
     out: list = []
     seen: set = set()
     for q in queries:
-        key = f"q:{q}"
+        key = f"{catalogue_url}|q:{q}"
         now = time.monotonic()
         hit = _cache.get(key)
         if hit and now - hit[0] < CACHE_TTL_SECONDS:
@@ -194,7 +225,17 @@ def _search_with_words(queries) -> list:
     return out
 
 
-def clear_website_cache() -> None:
-    """ক্যাশ খালি করা — পরীক্ষার জন্য।"""
-    _cache.clear()
-    crawler.clear_catalogue_cache()
+def clear_website_cache(catalogue_url: str | None = None) -> None:
+    """ক্যাশ খালি করা — URL দিলে শুধু ওই সাইটের, না দিলে সব।
+
+    ড্যাশবোর্ডে ওয়েবসাইট URL বদলালে settings সেভের সময় পুরনো ও
+    নতুন URL-এর ক্যাশ খালি হয়, তাই পরের মেসেজেই নতুন সাইটের পণ্য আসে।
+    """
+    if catalogue_url is None:
+        _cache.clear()
+        crawler.clear_catalogue_cache()
+        return
+    url = effective_catalogue_url(catalogue_url)
+    for key in [k for k in _cache if k.startswith(f"{url}|")]:
+        _cache.pop(key, None)
+    crawler.clear_catalogue_cache(url)
