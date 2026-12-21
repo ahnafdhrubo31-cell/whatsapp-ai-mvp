@@ -16,15 +16,9 @@ class WhatsAppClient:
         self.phone_number_id = settings.WHATSAPP_PHONE_NUMBER_ID
         self.token = settings.WHATSAPP_TOKEN
 
-    def send_text(self, to: str, body: str) -> dict:
-        if self.mock:
-            msg = {"to": to, "body": body, "id": f"mock-{len(OUTBOX)+1:04d}", "mock": True}
-            OUTBOX.append(msg)
-            return msg
+    def _post_message(self, payload: dict) -> dict:
         url = (f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
                f"{self.phone_number_id}/messages")
-        payload = {"messaging_product": "whatsapp", "to": to,
-                   "type": "text", "text": {"body": body}}
         headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
         r = httpx.post(url, json=payload, headers=headers, timeout=20)
         try:
@@ -35,6 +29,30 @@ class WhatsAppClient:
             print(f"[whatsapp] send failed: status={r.status_code} body={r.text[:500]}")
             raise
         return r.json()
+
+    def send_text(self, to: str, body: str) -> dict:
+        if self.mock:
+            msg = {"to": to, "body": body, "id": f"mock-{len(OUTBOX)+1:04d}", "mock": True}
+            OUTBOX.append(msg)
+            return msg
+        return self._post_message(
+            {"messaging_product": "whatsapp", "to": to,
+             "type": "text", "text": {"body": body}})
+
+    def send_image(self, to: str, image_url: str, caption: str = "") -> dict:
+        """প্রোডাক্টের আসল ছবি (ওয়েবসাইটের image link) WhatsApp-এ পাঠানো।"""
+        if self.mock:
+            msg = {"to": to, "type": "image", "image_url": image_url,
+                   "caption": caption, "id": f"mock-img-{len(OUTBOX)+1:04d}",
+                   "mock": True}
+            OUTBOX.append(msg)
+            return msg
+        image = {"link": image_url}
+        if caption:
+            image["caption"] = caption[:1024]
+        return self._post_message(
+            {"messaging_product": "whatsapp", "to": to,
+             "type": "image", "image": image})
 
     def send_template(self, to: str, template_name: str, params: list[str] | None = None) -> dict:
         """২৪ ঘণ্টার উইন্ডোর বাইরে ফলোআপ পাঠাতে Meta-অনুমোদিত টেমপ্লেট লাগে।
