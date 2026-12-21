@@ -453,6 +453,18 @@ def get_catalogue(base_url: str | None = None, force: bool = False) -> list:
     return list(hit[1]) if hit else []
 
 
+def peek_catalogue(base_url: str | None = None) -> tuple[list, float | None]:
+    """ক্যাশে থাকা ক্যাটালগ শুধু দেখা — ক্রল শুরু হয় না (ড্যাশবোর্ডের
+    অবস্থা পেজের জন্য)। ফেরত: (পণ্যের তালিকা, ক্যাশের বয়স সেকেন্ডে/None)।"""
+    base = normalize_base_url(base_url or settings.CATALOGUE_URL)
+    if not base:
+        return [], None
+    hit = _cache.get(base)
+    if not hit:
+        return [], None
+    return list(hit[1]), max(0.0, time.monotonic() - hit[0])
+
+
 # ------------------------------------------------------------- live search
 # JSON autocomplete endpoint — অনেক Laravel দোকানে /livesearch?keyword=
 # ({"html": "...ls-card..."}) বা /api/search?q= ধরনের থাকে
