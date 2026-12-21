@@ -129,13 +129,33 @@ def format_matches_list(matches) -> str:
     lines.append("কোনটা চান, নামটা লিখুন।")
     return "\n".join(lines)
 
+def product_from_history(history, products):
+    """আগের কথোপকথনে কোন প্রোডাক্ট নিয়ে কথা হচ্ছিল — শেষ উল্লেখটাই।
+
+    "এটার দাম কত?" জাতীয় প্রশ্নে প্রোডাক্টের নাম থাকে না; তখন শেষ
+    কাস্টমার/বট মেসেজে উল্লেখ করা প্রোডাক্টটাই ধরা হয়।
+    """
+    for msg in reversed(history or []):
+        found = find_product_by_text(str(msg.get("content") or ""), products)
+        if found:
+            return found
+    return None
+
+
 def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ",
                    knowledge_text: str = "",
                    delivery_inside_dhaka=None,
-                   delivery_outside_dhaka=None) -> dict:
-    """রিটার্ন: {"reply": str, "intent": str, "product": dict|None, "handoff": bool}"""
+                   delivery_outside_dhaka=None,
+                   history=None, context_note: str = "") -> dict:
+    """রিটার্ন: {"reply": str, "intent": str, "product": dict|None, "handoff": bool}
+
+    history: শেষ ~১০ মেসেজ [{"role": "user"/"assistant", "content": ...}] —
+    LLM উত্তরে প্রসঙ্গ মনে রাখতে, আর "এটার দাম কত?"-তে প্রোডাক্ট চিনতে।
+    """
     intent = detect_intent(text)
     product = find_product_by_text(text, products)
+    if not product and intent in ("price", "stock", "order"):
+        product = product_from_history(history, products)
 
     if intent == "list":
         # নির্দিষ্ট প্রোডাক্টের দাম/স্টক জানতে চাইলে (যেমন "আপনাদের কাছে কি পাঞ্জাবি আছে?")
@@ -160,6 +180,8 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
         # শুধু সেরা স্কোরের মিলগুলোই — 'Prestige' মিললেই স্লাইসার আসবে না,
         # কুকার চাইলে কুকারই আসবে; একই স্কোরে সবাই তালিকায় আসে
         matches = top_products_by_text(text, products)
+        if not matches and product:
+            matches = [product]  # "এটার দাম কত?" — আগের কথার প্রোডাক্ট
         if len(matches) > 1:
             # একই নামে অনেক প্রোডাক্ট (যেমন অনেক রকম মধু) — সবগুলোর তালিকা,
             # শুধু প্রথমটা বললে গ্রাহক বাকিগুলো জানতেই পারে না
@@ -194,7 +216,8 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
                 text, context="", products=products, shop_name=shop_name,
                 knowledge_text=knowledge_text,
                 delivery_inside_dhaka=delivery_inside_dhaka,
-                delivery_outside_dhaka=delivery_outside_dhaka)
+                delivery_outside_dhaka=delivery_outside_dhaka,
+                history=history, context_note=context_note)
             return {"reply": llm_reply, "intent": "unknown",
                     "product": None, "handoff": False}
         except Exception:
@@ -206,7 +229,8 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
 def generate_with_llm(text: str, context: str = "", products=None,
                       shop_name: str = "ধ্রুব শপ", knowledge_text: str = "",
                       delivery_inside_dhaka=None,
-                      delivery_outside_dhaka=None) -> str:
+                      delivery_outside_dhaka=None,
+                      history=None, context_note: str = "") -> str:
     """আসল LLM কল — ক্যাটালগ কনটেক্সটসহ। কী না থাকলে LLMError ওঠে।
 
     context দেওয়া থাকলে সেটাই ব্যবহৃত হয়, না থাকলে products থেকে
@@ -221,12 +245,15 @@ def generate_with_llm(text: str, context: str = "", products=None,
     catalog = context or build_catalog_context(
         products or [], shop_name, delivery_dhaka=inside,
         delivery_outside=outside, knowledge_text=knowledge_text)
+    if context_note:
+        catalog = catalog + "\n\nবর্তমান অবস্থা: " + context_note
     if settings.GEMINI_API_KEY:
         from app.ai.gemini_client import GeminiClient
         return GeminiClient(api_key=settings.GEMINI_API_KEY,
                             model=settings.GEMINI_MODEL).chat_reply(
                                 text, shop_name=shop_name, catalog_context=catalog,
-                                knowledge_text=knowledge_text if context else "")
+                                knowledge_text=knowledge_text if context else "",
+                                history=history)
     if not settings.OPENAI_API_KEY:
         raise LLMError(
             "GEMINI_API_KEY/OPENAI_API_KEY কোনোটাই সেট করা নেই — Render-এর "
@@ -237,11 +264,15 @@ def generate_with_llm(text: str, context: str = "", products=None,
             catalog = catalog + section
     client = LLMClient(api_key=settings.OPENAI_API_KEY,
                        model=settings.LLM_MODEL)
-    return client.chat([
-        {"role": "system",
-         "content": _llm_system_prompt(shop_name) + "\n\n" + catalog},
-        {"role": "user", "content": text},
-    ])
+    messages = [{"role": "system",
+                 "content": _llm_system_prompt(shop_name) + "\n\n" + catalog}]
+    for msg in (history or []):
+        content = str(msg.get("content") or "").strip()
+        if content:
+            role = "assistant" if msg.get("role") == "assistant" else "user"
+            messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": text})
+    return client.chat(messages)
 
 
 def _llm_system_prompt(shop_name: str) -> str:

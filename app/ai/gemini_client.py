@@ -28,8 +28,18 @@ class GeminiClient:
         return self._http_client if self._http_client is not None else httpx.Client(timeout=self.timeout)
 
     def generate(self, parts, system: str = "", temperature: float = 0.3,
-                 max_tokens: int = 300) -> str:
-        payload = {"contents": [{"parts": parts}],
+                 max_tokens: int = 300, history=None) -> str:
+        # আগের কথোপকথন (শেষ ~১০ মেসেজ) — Gemini-র multi-turn ফরম্যাটে:
+        # গ্রাহক = user, বট = model; বর্তমান মেসেজ সবার শেষে
+        contents = []
+        for msg in (history or []):
+            content = str(msg.get("content") or "").strip()
+            if not content:
+                continue
+            role = "model" if msg.get("role") == "assistant" else "user"
+            contents.append({"role": role, "parts": [{"text": content}]})
+        contents.append({"role": "user", "parts": parts})
+        payload = {"contents": contents,
                    "generationConfig": {"temperature": temperature,
                                         "maxOutputTokens": max_tokens}}
         if system:
@@ -56,7 +66,8 @@ class GeminiClient:
 
     def chat_reply(self, text: str, products=None, shop_name: str = "ধ্রুব শপ",
                    catalog_context: str = "", knowledge_text: str = "",
-                   delivery_dhaka: int = 60, delivery_outside: int = 120) -> str:
+                   delivery_dhaka: int = 60, delivery_outside: int = 120,
+                   history=None) -> str:
         if catalog_context:
             # context-এ নলেজ আগে থেকেই থাকলে দুবার যোগ হবে না
             section = knowledge_section(knowledge_text)
@@ -66,7 +77,7 @@ class GeminiClient:
                 products or [], shop_name, delivery_dhaka=delivery_dhaka,
                 delivery_outside=delivery_outside, knowledge_text=knowledge_text)
         system = SYSTEM_PROMPT_TEMPLATE.format(shop=shop_name) + "\n\n" + context
-        return self.generate([{"text": text}], system=system)
+        return self.generate([{"text": text}], system=system, history=history)
 
     def describe_image(self, image_bytes: bytes, prompt: str,
                        mime_type: str = "image/jpeg") -> str:

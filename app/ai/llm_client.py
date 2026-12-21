@@ -25,7 +25,9 @@ SYSTEM_PROMPT_TEMPLATE = """তুমি {shop} দোকানের WhatsApp �
 ডেলিভারি: ঢাকার ভেতরে ৬০ টাকা, ঢাকার বাইরে ১২০ টাকা।
 নিচে দোকানের নিজের তথ্য (নলেজ বেস) থাকলে সাধারণ প্রশ্নের উত্তরে সেটাই ব্যবহার করো;
 তবে দাম/স্টকের ক্ষেত্রে ক্যাটালগই চূড়ান্ত — নলেজ বেসের সঙ্গে মিল না হলে ক্যাটালগেরটাই বলো।
-নলেজ বেসেও নেই, ক্যাটালগেও নেই এমন তথ্য বানাবে না।"""
+নলেজ বেসেও নেই, ক্যাটালগেও নেই এমন তথ্য বানাবে না।
+আগের কথোপকথন দেওয়া থাকলে সেটা মনে রেখে উত্তর দাও — কোন প্রোডাক্ট নিয়ে কথা
+হচ্ছিল, কাস্টমারের নাম ইত্যাদি আবার জিজ্ঞেস করবে না।"""
 
 
 KNOWLEDGE_MAX_CHARS = 8000
@@ -105,7 +107,8 @@ class LLMClient:
 
     def chat_reply(self, text: str, products=None,
                    shop_name: str = "ধ্রুব শপ", knowledge_text: str = "",
-                   delivery_dhaka: int = 60, delivery_outside: int = 120) -> str:
+                   delivery_dhaka: int = 60, delivery_outside: int = 120,
+                   history=None) -> str:
         """কাস্টমারের মেসেজ + ক্যাটালগ/নলেজ কনটেক্সট -> ছোট WhatsApp উত্তর।"""
         context = build_catalog_context(
             products or [], shop_name, delivery_dhaka=delivery_dhaka,
@@ -113,6 +116,11 @@ class LLMClient:
         messages = [
             {"role": "system",
              "content": SYSTEM_PROMPT_TEMPLATE.format(shop=shop_name) + "\n\n" + context},
-            {"role": "user", "content": text},
         ]
+        for msg in (history or []):
+            content = str(msg.get("content") or "").strip()
+            if content:
+                role = "assistant" if msg.get("role") == "assistant" else "user"
+                messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": text})
         return self.chat(messages)
