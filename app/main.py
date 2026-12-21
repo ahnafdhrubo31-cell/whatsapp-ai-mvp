@@ -70,6 +70,12 @@ async def receive_webhook(request: Request):
         for m in messages:
             if not _claim_message(m.get("id", "")):
                 continue  # Meta retry — এই মেসেজের উত্তর আগেই গেছে
+            # উত্তর তৈরির আগেই read + "লিখছে…" দেখানো — কাস্টমার অপেক্ষা
+            # করবে, হতাশ হবে না। Best effort, ব্যর্থ হলেও উত্তর চলবে।
+            try:
+                wa.mark_read_typing(m.get("id", ""))
+            except Exception as e:
+                print(f"[webhook] typing indicator failed: {e}")
             wa_id = m.get("from", "")
             mtype = m.get("type", "text")
             incoming_text = ""
