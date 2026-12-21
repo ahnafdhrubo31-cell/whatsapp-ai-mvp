@@ -37,7 +37,10 @@ def send_password_reset_email(to_email: str, name: str, reset_url: str) -> bool:
                 server.login(settings.SMTP_USERNAME, settings.SMTP_PASSWORD)
             server.send_message(msg)
         return True
-    except Exception:  # noqa: BLE001 — ইমেইল ব্যর্থ হলেও generic উত্তরই যাবে
-        log.warning("password reset email failed user_email_domain=%s",
-                    to_email.rsplit("@", 1)[-1])
+    except Exception as exc:  # noqa: BLE001 — ইমেইল ব্যর্থ হলেও generic উত্তরই যাবে
+        # কারণটা লগে থাকুক (auth ব্যর্থ/সংযোগ ইত্যাদি), কিন্তু পাসওয়ার্ড/token নয়
+        smtp_code = getattr(exc, "smtp_code", "")
+        log.warning("password reset email failed user_email_domain=%s "
+                    "error_type=%s smtp_code=%s",
+                    to_email.rsplit("@", 1)[-1], type(exc).__name__, smtp_code)
         return False

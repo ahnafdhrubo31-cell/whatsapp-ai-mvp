@@ -236,14 +236,25 @@ def admin_set_password(db: Session, user: models.User, new_password: str) -> str
 
 
 def admin_user(db: Session) -> models.User | None:
-    """উদ্ধার-কোডের লক্ষ্য: ADMIN_EMAIL-এর ব্যবহারকারী, নইলে প্রথম admin।"""
+    """উদ্ধার-কোডের লক্ষ্য, ক্রমে:
+    ১) ADMIN_EMAIL-এর ব্যবহারকারী (থাকলে),
+    ২) role=admin প্রথমজন,
+    ৩) কেউই admin চিহ্নিত না থাকলে সবার প্রথম রেজিস্ট্রেশনকারী।
+
+    ৩ নম্বরটা জরুরি: রেজিস্ট্রেশনের সময় ADMIN_EMAIL বসানো থাকলে আর
+    প্রথমজন অন্য ইমেইলে রেজিস্ট্রেশন করলে কেউই admin হয় না — তখন
+    উদ্ধার-কোডই একমাত্র পথ, সেটাও "পাওয়া যায়নি" বললে সিস্টেম আটকে যায়।
+    """
     if settings.ADMIN_EMAIL:
         user = (db.query(models.User)
                 .filter(models.User.email == settings.ADMIN_EMAIL).first())
         if user:
             return user
-    return (db.query(models.User).filter(models.User.role == "admin")
+    user = (db.query(models.User).filter(models.User.role == "admin")
             .order_by(models.User.id).first())
+    if user:
+        return user
+    return db.query(models.User).order_by(models.User.id).first()
 
 
 def approve_user(db: Session, user: models.User) -> None:
