@@ -272,18 +272,28 @@ async def forgot_password_submit(request: Request, db: Session = Depends(get_db)
     data = await form_data(request)
     email = data.get("email", "").strip().lower()
     user = db.query(models.User).filter(models.User.email == email).first()
-    if user:
+    if user is None:
+        # উত্তর generic-ই থাকে, কিন্তু লগে কারণটা থাকে (ইমেইল পুরোটা নয়)
+        log.info("password reset: no account for email_domain=%s",
+                 email.rsplit("@", 1)[-1] if "@" in email else "?")
+    else:
         # ঘন ঘন অনুরোধে ইমেইল-বোমা ঠেকানো: ২ মিনিটের মধ্যে আবার নয়
         recent = auth.pending_reset_request(db, user)
         too_soon = (recent is not None and recent.created_by == "self"
                     and recent.created_at > datetime.utcnow() - timedelta(minutes=2))
-        if not too_soon:
+        if too_soon:
+            log.info("password reset: too soon, skipped user_id=%s", user.id)
+        else:
             token = auth.create_password_reset_token(db, user, created_by="self")
+            # token কখনো লগে নয়; SMTP না থাকলে admin পেজে অনুরোধটা দেখাবে
             sent = send_password_reset_email(
                 user.email, user.name, _reset_url(request, token))
-            # token কখনো লগে নয়; SMTP না থাকলে admin পেজে অনুরোধটা দেখাবে
-            log.info("password reset requested user_id=%s email_sent=%s",
-                     user.id, sent)
+            if not settings.smtp_configured:
+                log.warning("password reset: SMTP not configured, "
+                            "email not sent user_id=%s", user.id)
+            else:
+                log.info("password reset requested user_id=%s email_sent=%s",
+                         user.id, sent)
     # অ্যাকাউন্ট আছে কিনা বোঝা যাবে না — সবার জন্য একই বার্তা
     return _redirect("/forgot-password", msg=_FORGOT_GENERIC)
 
@@ -368,7 +378,21 @@ async def admin_recovery_submit(request: Request, db: Session = Depends(get_db))
         return _redirect("/admin-recovery", err="দুইবার লেখা পাসওয়ার্ড মেলেনি।")
     user = auth.admin_user(db)
     if user is None:
+        log.warning("admin recovery: no users in DB at all")
         return _redirect("/admin-recovery", err="admin অ্যাকাউন্ট পাওয়া যায়নি।")
+    if user.role != "admin":
+        # কেউ admin চিহ্নিত ছিল না (ADMIN_EMAIL মেলেনি) — উদ্ধার পাওয়া
+        # প্রথমজনকেই admin করে দেওয়া হয়, নইলে লগইন করেও admin পেজ পাবেন না
+        log.warning("admin recovery: promoting user_id=%s to admin "
+                    "(no admin was flagged)", user.id)
+        user.role = "admin"
+        user.status = "approved"
+        user.approved_at = user.approved_at or datetime.utcnow()
+        if user.shop_id:
+            shop = db.get(models.Shop, user.shop_id)
+            if shop:
+                shop.is_active = True
+        db.commit()
     error = auth.admin_set_password(db, user, data.get("password", ""))
     if error:
         return _redirect("/admin-recovery", err=error)
