@@ -15,6 +15,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app import auth, models
+from app.catalog import crawler as catalogue_crawler
 from app.catalog import website as website_catalog
 from app.config import settings
 from app.database import get_db
@@ -29,13 +30,70 @@ _CSS = """
 * { box-sizing: border-box; }
 body { margin:0; font-family: system-ui, -apple-system, "Noto Sans Bengali", sans-serif;
        background:#f2f5f3; color:#1a2b22; }
-header { background:linear-gradient(90deg,#0b7a45,#e86a17); color:#fff; padding:16px 24px;
-         display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
-header h1 { margin:0; font-size:22px; }
-header nav a { color:#fff; margin-left:16px; text-decoration:none; font-weight:600; }
-header nav form { display:inline; margin-left:16px; }
-header nav button { background:none; border:0; color:#fff; font-weight:600; cursor:pointer; font-size:15px; padding:0; }
-main { max-width:960px; margin:0 auto; padding:20px 16px 40px; }
+/* QB AI লেআউট — বাঁয়ে সাইডবার মেনু, উপরে টপবার (সবুজ-কমলা ব্র্যান্ডিং) */
+.layout { display:flex; min-height:100vh; }
+.sidebar { width:250px; flex:none; color:#fff; display:flex; flex-direction:column;
+           background:linear-gradient(180deg,#063d26 0%,#0b7a45 72%,#0a6b3e 100%);
+           position:sticky; top:0; height:100vh; overflow-y:auto; }
+.brand { padding:22px 20px 14px; }
+.brand .logo { font-size:27px; font-weight:800; letter-spacing:.3px; }
+.brand .logo .zap { color:#ffb066; }
+.brand .tag { color:#ffd9b8; font-size:13px; margin-top:2px; }
+.side-nav { padding:6px 0 12px; }
+.side-nav .group { color:#9fd8ba; font-size:12px; font-weight:700;
+                   letter-spacing:.6px; padding:14px 20px 6px; }
+.side-nav a { display:flex; align-items:center; gap:11px; padding:11px 14px;
+              margin:2px 12px; border-radius:11px; color:#e2f4e9;
+              text-decoration:none; font-weight:600; font-size:15px; }
+.side-nav a:hover { background:rgba(255,255,255,.13); color:#fff; }
+.side-nav a.active { background:linear-gradient(90deg,#e86a17,#f59e0b); color:#fff;
+                     box-shadow:0 3px 10px rgba(232,106,23,.45); }
+.side-nav a .ico { font-size:18px; width:22px; text-align:center; flex:none; }
+.side-foot { margin-top:auto; padding:16px; border-top:1px solid rgba(255,255,255,.18); }
+.side-foot .who { font-weight:700; font-size:15px; }
+.side-foot .mail { color:#bfe6d2; font-size:12.5px; word-break:break-all; }
+.side-foot button { margin-top:10px; width:100%; background:rgba(255,255,255,.14);
+                    border:1px solid rgba(255,255,255,.35); color:#fff;
+                    border-radius:10px; padding:9px; font-weight:700;
+                    font-size:14.5px; cursor:pointer; }
+.side-foot button:hover { background:rgba(255,255,255,.24); }
+.content { flex:1; min-width:0; display:flex; flex-direction:column; }
+.topbar { background:#fff; border-bottom:1px solid #e3eae5; padding:13px 24px;
+          display:flex; justify-content:space-between; align-items:center;
+          gap:12px; flex-wrap:wrap; position:sticky; top:0; z-index:20; }
+.topbar .shop { font-size:19px; font-weight:800; color:#063d26; }
+.topbar .shop .sub { display:block; font-size:12.5px; font-weight:600; color:#6b7a70; }
+.plan-badge { display:inline-block; padding:6px 14px; border-radius:20px;
+              font-size:13.5px; font-weight:700; background:#e3f2e9; color:#0b7a45;
+              border:1px solid #bfe0cf; white-space:nowrap; }
+.plan-badge.warn { background:#fff3e0; color:#9a4a08; border-color:#f3d3ae; }
+.menu-btn { display:none; background:#0b7a45; color:#fff; border:0; border-radius:10px;
+            padding:9px 13px; font-size:17px; cursor:pointer; line-height:1; }
+.scrim { display:none; }
+main { width:100%; max-width:1120px; margin:0 auto; padding:22px 20px 44px; }
+main h2 { margin-top:4px; }
+/* লগইন/রেজিস্ট্রেশন পেজ — সাইডবার ছাড়া, মাঝখানে কার্ড */
+.auth-header { background:linear-gradient(90deg,#063d26,#0b7a45 60%,#e86a17);
+               color:#fff; padding:18px 24px; display:flex;
+               justify-content:space-between; align-items:center; gap:10px; }
+.auth-header .logo { font-size:24px; font-weight:800; }
+.auth-header .logo .zap { color:#ffb066; }
+.auth-header .tag { color:#ffe3c7; font-size:13px; }
+.auth-header button { background:none; border:0; color:#fff; font-weight:700;
+                      cursor:pointer; font-size:15px; padding:0; }
+@media (max-width:820px) {
+  .sidebar { position:fixed; left:0; top:0; z-index:50; width:262px;
+             transform:translateX(-105%); transition:transform .25s ease; }
+  body.nav-open .sidebar { transform:none; box-shadow:0 0 40px rgba(0,0,0,.4); }
+  body.nav-open .scrim { display:block; position:fixed; inset:0; z-index:40;
+                         background:rgba(6,40,25,.5); }
+  .menu-btn { display:inline-block; }
+  .topbar { padding:11px 13px; }
+  .topbar .shop { font-size:16.5px; }
+  main { padding:16px 12px 36px; }
+  .card { overflow-x:auto; }
+  .hours-grid { grid-template-columns:1fr; }
+}
 .card { background:#fff; border-radius:14px; padding:20px; box-shadow:0 2px 8px rgba(0,0,0,.06); margin-bottom:16px; }
 .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:14px; margin-bottom:16px; }
 .stat .label { color:#6b7a70; font-size:14px; }
@@ -94,29 +152,101 @@ async def form_data(request: Request) -> dict:
     return {k: v[0] for k, v in parse_qs(body).items()}
 
 
+# সাইডবার মেনু — (key, আইকন, লেবেল, ঠিকানা); admin আইটেম আলাদা যোগ হয়
+_MENU = [
+    ("home", "🏠", "হোম", "/dashboard"),
+    ("orders", "🧾", "অর্ডার", "/dashboard/orders"),
+    ("inbox", "💬", "ইনবক্স (কথোপকথন)", "/dashboard/conversations"),
+    ("products", "📦", "পণ্য ও ক্যাটালগ", "/dashboard/products"),
+    ("knowledge", "🧠", "AI Brain (নলেজ বেস)", "/dashboard/knowledge"),
+    ("controls", "🤖", "বট কন্ট্রোল", "/dashboard/bot-controls"),
+    ("settings", "⚙️", "সেটিংস", "/dashboard/settings"),
+]
+_PATH_TO_MENU = {href: key for key, _ico, _label, href in _MENU}
+_PATH_TO_MENU["/admin/users"] = "admin"
+
+
+def _plan_badge(user: models.User, shop) -> str:
+    """টপবারের প্ল্যান/অবস্থা ব্যাজ — প্যাকেজ সিস্টেম এখনো আসেনি, তাই
+    সৎভাবে 'ট্রায়াল প্ল্যান' + বটের আসল অবস্থা দেখানো হয়।"""
+    if user.role == "admin":
+        return '<span class="plan-badge">👑 Admin অ্যাকাউন্ট</span>'
+    if shop is not None and not shop.is_active:
+        return '<span class="plan-badge warn">⏸️ অ্যাকাউন্ট বন্ধ (hold)</span>'
+    if shop is not None and getattr(shop, "bot_paused", False):
+        return '<span class="plan-badge warn">ট্রায়াল প্ল্যান · ⏸️ বট Pause</span>'
+    if shop is not None and shop.whatsapp_phone_number_id \
+            and shop.whatsapp_access_token_enc:
+        return '<span class="plan-badge">ট্রায়াল প্ল্যান · 🟢 WhatsApp যুক্ত</span>'
+    return '<span class="plan-badge warn">ট্রায়াল প্ল্যান · 🟡 WhatsApp যুক্ত নয়</span>'
+
+
 def _page(title: str, body: str, user: models.User | None = None,
-          request: Request | None = None) -> HTMLResponse:
-    nav = ""
-    if user:
-        admin_link = '<a href="/admin/users">ব্যবহারকারী অনুমোদন</a>' if user.role == "admin" else ""
-        csrf = auth.csrf_token(request) if request else ""
-        nav = f"""<nav>
-          <a href="/dashboard">ড্যাশবোর্ড</a>
-          <a href="/dashboard/conversations">কথোপকথন</a>
-          <a href="/dashboard/orders">অর্ডার</a>
-          <a href="/dashboard/knowledge">নলেজ বেস</a>
-          <a href="/dashboard/settings">সেটিংস</a>
-          {admin_link}
-          <form method="post" action="/logout">
-            <input type="hidden" name="csrf" value="{csrf}">
-            <button type="submit">লগআউট ({esc(user.name)})</button>
-          </form>
-        </nav>"""
-    return HTMLResponse(f"""<!DOCTYPE html>
+          request: Request | None = None, active: str = "",
+          shop=None) -> HTMLResponse:
+    head = f"""<!DOCTYPE html>
 <html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{esc(title)}</title><style>{_CSS}</style></head>
-<body><header><h1>🛍️ AI সেলস এজেন্ট</h1>{nav}</header>
+<title>{esc(title)} — QB AI</title><style>{_CSS}</style></head>"""
+    # লগইন করা ও অনুমোদিত ব্যবহারকারী: সাইডবার লেআউট
+    if user is not None and user.status == "approved":
+        if not active and request is not None:
+            active = _PATH_TO_MENU.get(request.url.path, "")
+            if request.url.path.startswith("/dashboard/conversations/"):
+                active = "inbox"
+            elif request.url.path.startswith("/admin/"):
+                active = "admin"
+        csrf = auth.csrf_token(request) if request else ""
+        links = "".join(
+            f'<a href="{href}" class="{"active" if key == active else ""}">'
+            f'<span class="ico">{ico}</span>{label}</a>'
+            for key, ico, label, href in _MENU)
+        if user.role == "admin":
+            links += (f'<div class="group">ADMIN</div>'
+                      f'<a href="/admin/users" '
+                      f'class="{"active" if active == "admin" else ""}">'
+                      f'<span class="ico">👥</span>ব্যবহারকারী অনুমোদন</a>')
+        shop_name = shop.name if shop is not None and shop.name else "আমার অনলাইন শপ"
+        return HTMLResponse(f"""{head}
+<body><div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><div class="logo"><span class="zap">⚡</span> QB AI</div>
+    <div class="tag">Quick Bikri — AI সেলস এজেন্ট</div></div>
+    <nav class="side-nav"><div class="group">মেনু</div>{links}</nav>
+    <div class="side-foot">
+      <div class="who">{esc(user.name)}</div>
+      <div class="mail">{esc(user.email)}</div>
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf" value="{csrf}">
+        <button type="submit">লগআউট</button>
+      </form>
+    </div>
+  </aside>
+  <div class="scrim" onclick="document.body.classList.remove('nav-open')"></div>
+  <div class="content">
+    <div class="topbar">
+      <div style="display:flex;align-items:center;gap:12px">
+        <button class="menu-btn" type="button" aria-label="মেনু"
+                onclick="document.body.classList.toggle('nav-open')">☰</button>
+        <div class="shop">{esc(shop_name)}
+          <span class="sub">{esc(title)}</span></div>
+      </div>
+      {_plan_badge(user, shop)}
+    </div>
+    <main>{body}</main>
+  </div>
+</div></body></html>""")
+    # লগইন/রেজিস্ট্রেশন/অপেক্ষার পেজ: সাইডবার ছাড়া সহজ লেআউট
+    logout = ""
+    if user is not None and request is not None:
+        logout = f"""<form method="post" action="/logout">
+          <input type="hidden" name="csrf" value="{auth.csrf_token(request)}">
+          <button type="submit">লগআউট ({esc(user.name)})</button></form>"""
+    return HTMLResponse(f"""{head}
+<body><header class="auth-header">
+  <div><span class="logo"><span class="zap">⚡</span> QB AI</span>
+  <span class="tag"> · Quick Bikri — AI সেলস এজেন্ট</span></div>{logout}
+</header>
 <main>{body}</main></body></html>""")
 
 
@@ -447,8 +577,24 @@ def dashboard_home(request: Request, db: Session = Depends(get_db)):
         f'<td><span class="status">{esc(o.status)}</span></td></tr>' for o in recent)
     if not recent_rows:
         recent_rows = '<tr><td colspan="5" class="note">এখনো কোনো অর্ডার নেই।</td></tr>'
+    wa_connected = bool(shop and shop.whatsapp_phone_number_id
+                        and shop.whatsapp_access_token_enc)
+    bot_state = ("⏸️ Pause করা" if shop and getattr(shop, "bot_paused", False)
+                 else "🟢 চালু")
+    catalogue_state = (esc(shop.website_url) if shop and shop.website_url
+                       else "ওয়েবসাইট URL বসানো হয়নি")
     body = f"""{_flash(request)}
-    <h2>{esc(shop.name if shop else 'আমার দোকান')} — ড্যাশবোর্ড</h2>
+    <h2>{esc(shop.name if shop else 'আমার অনলাইন শপ')} — ড্যাশবোর্ড</h2>
+    <div class="cards">
+      <div class="card stat"><div class="label">WhatsApp সংযোগ</div>
+        <div class="num" style="font-size:19px;padding-top:8px">
+        {'🟢 যুক্ত' if wa_connected else '🔴 যুক্ত নয়'}</div></div>
+      <div class="card stat"><div class="label">বটের অবস্থা</div>
+        <div class="num" style="font-size:19px;padding-top:8px">{bot_state}</div></div>
+      <div class="card stat"><div class="label">ক্যাটালগের ওয়েবসাইট</div>
+        <div class="num" style="font-size:15px;padding-top:10px;word-break:break-all">
+        {catalogue_state}</div></div>
+    </div>
     <div class="cards">
       <div class="card stat"><div class="label">মোট অর্ডার</div><div class="num">{total}</div></div>
       <div class="card stat"><div class="label">কনফার্ম হয়েছে</div><div class="num">{confirmed}</div></div>
@@ -462,7 +608,7 @@ def dashboard_home(request: Request, db: Session = Depends(get_db)):
       {recent_rows}</table>
       <p class="note"><a href="/dashboard/orders">সব অর্ডার দেখুন →</a></p></div>
     {_bot_controls_card(shop, auth.csrf_token(request), back="/dashboard")}"""
-    return _page("ড্যাশবোর্ড", body, user, request)
+    return _page("ড্যাশবোর্ড", body, user, request, shop=shop)
 
 
 @router.get("/dashboard/conversations")
@@ -489,7 +635,7 @@ def conversations_page(request: Request, db: Session = Depends(get_db)):
     body = f"""{_flash(request)}<div class="card"><h2>💬 কথোপকথন</h2>
     <table><tr><th>কাস্টমার (WhatsApp)</th><th>শেষ মেসেজ</th><th>অবস্থা</th><th>শুরু</th></tr>
     {trs}</table></div>"""
-    return _page("কথোপকথন", body, user, request)
+    return _page("কথোপকথন", body, user, request, shop=shop)
 
 
 @router.get("/dashboard/conversations/{conversation_id}")
@@ -512,7 +658,7 @@ def conversation_detail(conversation_id: int, request: Request,
     body = f"""{_flash(request)}<div class="card">
     <h2>💬 {esc(conv.customer_wa_id)}</h2>{bubbles}
     <p class="note"><a href="/dashboard/conversations">← সব কথোপকথন</a></p></div>"""
-    return _page("কথোপকথন", body, user, request)
+    return _page("কথোপকথন", body, user, request, shop=shop)
 
 
 @router.get("/dashboard/orders")
@@ -551,7 +697,7 @@ def orders_page(request: Request, db: Session = Depends(get_db)):
     (সেটিংসে Steadfast API key বসানো থাকতে হবে)।</p>
     <table><tr><th>অর্ডার নং</th><th>কাস্টমার</th><th>পণ্য</th><th>মোট</th><th>অবস্থা</th><th>কুরিয়ার</th></tr>
     {trs}</table></div>"""
-    return _page("অর্ডার", body, user, request)
+    return _page("অর্ডার", body, user, request, shop=shop)
 
 
 @router.post("/dashboard/orders/{order_no}/courier")
@@ -658,7 +804,8 @@ async def bot_controls_submit(request: Request, db: Session = Depends(get_db)):
         return redirect
     data = await form_data(request)
     back = data.get("back", "/dashboard/settings")
-    if back not in ("/dashboard", "/dashboard/settings"):
+    if back not in ("/dashboard", "/dashboard/settings",
+                    "/dashboard/bot-controls"):
         back = "/dashboard/settings"
     if not auth.csrf_ok(request, data.get("csrf", "")):
         return _redirect(back, err="আবার চেষ্টা করুন।")
@@ -688,6 +835,80 @@ async def bot_controls_submit(request: Request, db: Session = Depends(get_db)):
     shop.reply_delay_seconds = max(0, min(20, delay))
     db.commit()
     return _redirect(back, msg="QB AI কন্ট্রোল সেভ হয়েছে।")
+
+
+@router.get("/dashboard/bot-controls")
+def bot_controls_page(request: Request, db: Session = Depends(get_db)):
+    user, redirect = _guard(request, db)
+    if redirect:
+        return redirect
+    shop = _shop_of(db, user)
+    body = f"""{_flash(request)}
+    <p class="note">কোন চ্যানেলে AI উত্তর দেবে, বট Pause, ব্যবসার সময় আর
+    Reply Delay — সব এখান থেকে নিয়ন্ত্রণ করুন।</p>
+    {_bot_controls_card(shop, auth.csrf_token(request),
+                        back="/dashboard/bot-controls")}"""
+    return _page("বট কন্ট্রোল", body, user, request, shop=shop)
+
+
+def _age_text(seconds: float | None) -> str:
+    if seconds is None:
+        return "এখনো সিঙ্ক হয়নি"
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "এইমাত্র সিঙ্ক হয়েছে"
+    if minutes < 60:
+        return f"{minutes} মিনিট আগে সিঙ্ক হয়েছে"
+    return f"{minutes // 60} ঘণ্টা {minutes % 60} মিনিট আগে সিঙ্ক হয়েছে"
+
+
+@router.get("/dashboard/products")
+def products_page(request: Request, db: Session = Depends(get_db)):
+    """পণ্য ও ক্যাটালগের অবস্থা — বট ওয়েবসাইট URL থেকে নিজে নিজে
+    পণ্য-দাম পড়ে; এখানে শুধু অবস্থা দেখা যায়, ক্রল শুরু হয় না।"""
+    user, redirect = _guard(request, db)
+    if redirect:
+        return redirect
+    shop = _shop_of(db, user)
+    website_url = (shop.website_url or "") if shop else ""
+    cached, age = catalogue_crawler.peek_catalogue(website_url or None)
+    db_products = (db.query(models.Product)
+                   .filter(models.Product.shop_id == (shop.id if shop else -1))
+                   .count())
+    if website_url:
+        sync_state = (f"🟢 {len(cached)}টি পণ্য ক্যাশে আছে — {_age_text(age)}"
+                      if cached else
+                      "🟡 এখনো সিঙ্ক হয়নি — প্রথম কাস্টমার মেসেজ এলেই "
+                      "বট ওয়েবসাইট থেকে পণ্য পড়া শুরু করবে, ততক্ষণ "
+                      "live search দিয়ে উত্তর দেবে")
+        url_cell = esc(website_url)
+    else:
+        sync_state = ("🔴 ওয়েবসাইটের URL বসানো হয়নি — "
+                      '<a href="/dashboard/settings">সেটিংসে গিয়ে URL বসান</a>, '
+                      "তাহলেই বট আপনার অনলাইন শপের পণ্য-দাম জানবে")
+        url_cell = "—"
+    rows = "".join(
+        f"<tr><td>{esc(item.get('name', ''))}</td>"
+        f"<td>৳{float(item.get('price') or 0):.0f}</td></tr>"
+        for item in cached[:20] if isinstance(item, dict))
+    sample = (f"""<div class="card"><h3>সিঙ্ক হওয়া পণ্যের নমুনা
+      (প্রথম {min(len(cached), 20)}টি)</h3>
+      <table><tr><th>পণ্য</th><th>দাম</th></tr>{rows}</table></div>"""
+              if rows else "")
+    body = f"""{_flash(request)}<div class="card"><h2>📦 পণ্য ও ক্যাটালগ</h2>
+    <p class="note">আপনার ওয়েবসাইটে কোনো কোড বসাতে হবে না — শুধু URL
+    দিলেই QB AI নিজে নিজে পণ্য, দাম আর ছবি পড়ে নেয় এবং কয়েক ঘণ্টা
+    পরপর আবার সিঙ্ক করে।</p>
+    <table>
+      <tr><th>ওয়েবসাইটের ঠিকানা</th><td>{url_cell}</td></tr>
+      <tr><th>ক্যাটালগ সিঙ্কের অবস্থা</th><td>{sync_state}</td></tr>
+      <tr><th>ডাটাবেসে রাখা পণ্য</th><td>{db_products}টি</td></tr>
+    </table>
+    <p class="note">ওয়েবসাইট বদলাতে চাইলে
+    <a href="/dashboard/settings">সেটিংস পেজে</a> নতুন URL বসিয়ে সেভ করুন —
+    পরের মেসেজ থেকেই বট নতুন সাইটের পণ্য দিয়ে উত্তর দেবে।</p></div>
+    {sample}"""
+    return _page("পণ্য ও ক্যাটালগ", body, user, request, shop=shop)
 
 
 @router.get("/dashboard/settings")
@@ -736,7 +957,7 @@ def settings_page(request: Request, db: Session = Depends(get_db)):
     <p class="note">API key/token কখনো এই পেজে দেখানো হয় না — token এনক্রিপ্ট করে রাখা হয়।
     Phone Number ID + token বসালেই এই নম্বরে আসা মেসেজে আপনার দোকানের বট উত্তর দেবে।
     কীভাবে পাবেন: WHATSAPP-CONNECT-GUIDE.md দেখুন।</p></div>"""
-    return _page("সেটিংস", body, user, request)
+    return _page("সেটিংস", body, user, request, shop=shop)
 
 
 @router.post("/dashboard/settings")
@@ -809,7 +1030,7 @@ def knowledge_page(request: Request, db: Session = Depends(get_db)):
       <textarea name="knowledge_text" placeholder="উদাহরণ:&#10;ডেলিভারি সময়: ঢাকায় ১-২ দিন, ঢাকার বাইরে ২-৩ দিন।&#10;পেমেন্ট: ক্যাশ অন ডেলিভারি, বিকাশেও দেওয়া যায়।&#10;রিটার্ন: পণ্য নষ্ট থাকলে ৩ দিনের মধ্যে বদলি।">{esc(shop.knowledge_text if shop else '')}</textarea>
       <button class="primary" type="submit">সেভ করুন</button>
     </form></div>"""
-    return _page("নলেজ বেস", body, user, request)
+    return _page("নলেজ বেস", body, user, request, shop=shop)
 
 
 @router.post("/dashboard/knowledge")
@@ -916,7 +1137,7 @@ def admin_users_page(request: Request, db: Session = Depends(get_db)):
     চলে যাবে। মুছে ফেলা স্থায়ী — দোকানসহ সব ডেটা যাবে।</p>
     <table><tr><th>নাম / ইমেইল</th><th>দোকান</th><th>ভূমিকা</th><th>অবস্থা</th><th>কাজ</th></tr>
     {trs}</table></div>"""
-    return _page("ব্যবহারকারী ব্যবস্থাপনা", body, user, request)
+    return _page("ব্যবহারকারী ব্যবস্থাপনা", body, user, request, shop=_shop_of(db, user))
 
 
 # action -> (কোন status থেকে করা যাবে, কাজ, সফল বার্তা)
@@ -1036,7 +1257,7 @@ async def admin_reset_link(user_id: int, request: Request,
     <p class="note">এই লিংক যার কাছে যাবে সে-ই পাসওয়ার্ড বদলাতে পারবে —
     শুধু আসল গ্রাহককেই পাঠান। নতুন লিংক বানালে আগেরটা বাতিল হয়ে যাবে।</p>
     <p class="note"><a href="/admin/users">← ব্যবহারকারী তালিকায় ফিরুন</a></p></div>"""
-    return _page("রিসেট লিংক", body, user, request)
+    return _page("রিসেট লিংক", body, user, request, shop=_shop_of(db, user))
 
 
 @router.get("/admin/users/{user_id}/set-password")
@@ -1063,7 +1284,7 @@ def admin_set_password_page(user_id: int, request: Request,
       <button class="primary" type="submit">পাসওয়ার্ড বসান</button>
     </form>
     <p class="note"><a href="/admin/users">← ব্যবহারকারী তালিকায় ফিরুন</a></p></div>"""
-    return _page("পাসওয়ার্ড বসান", body, user, request)
+    return _page("পাসওয়ার্ড বসান", body, user, request, shop=_shop_of(db, user))
 
 
 @router.post("/admin/users/{user_id}/set-password")
@@ -1122,7 +1343,7 @@ def admin_delete_confirm(user_id: int, request: Request, db: Session = Depends(g
       <button class="primary danger" type="submit">🗑️ স্থায়ীভাবে মুছে ফেলুন</button>
     </form>
     <p class="note"><a href="/admin/users">← না, ফিরে যাই</a></p></div>"""
-    return _page("মুছে ফেলার নিশ্চয়তা", body, user, request)
+    return _page("মুছে ফেলার নিশ্চয়তা", body, user, request, shop=_shop_of(db, user))
 
 
 @router.post("/admin/users/{user_id}/delete")
