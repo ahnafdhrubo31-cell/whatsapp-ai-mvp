@@ -14,10 +14,15 @@ OUTBOX: list[dict] = []
 TYPING_LOG: list[dict] = []
 
 class WhatsAppClient:
-    def __init__(self, mock: bool | None = None):
-        self.mock = settings.mock_mode if mock is None else mock
-        self.phone_number_id = settings.WHATSAPP_PHONE_NUMBER_ID
-        self.token = settings.WHATSAPP_TOKEN
+    def __init__(self, mock: bool | None = None,
+                 phone_number_id: str = "", token: str = ""):
+        # দোকানভিত্তিক পরিচয় দিলে সেটাই; না দিলে env-এর default নম্বর।
+        # দোকানের token থাকলে mock নয় (MOCK_MODE=true জোর করে থাকলে mock-ই)।
+        self.phone_number_id = phone_number_id or settings.WHATSAPP_PHONE_NUMBER_ID
+        self.token = token or settings.WHATSAPP_TOKEN
+        if mock is None:
+            mock = settings.MOCK_MODE == "true" or not self.token
+        self.mock = mock
 
     def _post_message(self, payload: dict, timeout: float = 20) -> dict:
         url = (f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/"
@@ -61,7 +66,8 @@ class WhatsAppClient:
 
     def send_text(self, to: str, body: str) -> dict:
         if self.mock:
-            msg = {"to": to, "body": body, "id": f"mock-{len(OUTBOX)+1:04d}", "mock": True}
+            msg = {"to": to, "body": body, "from_phone_id": self.phone_number_id,
+                   "id": f"mock-{len(OUTBOX)+1:04d}", "mock": True}
             OUTBOX.append(msg)
             return msg
         return self._post_message(
