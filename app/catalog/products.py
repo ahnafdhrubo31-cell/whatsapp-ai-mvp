@@ -86,6 +86,12 @@ _TRANSLIT_DICT = {
     "কুকার": "cooker", "গ্রাইন্ডার": "grinder", "ব্লেন্ডার": "blender",
     "মিক্সার": "mixer", "ওভেন": "oven", "ফ্রিজ": "fridge",
     "স্লাইসার": "slicer", "কাটার": "cutter", "ইলেকট্রিক": "electric",
+    # প্রেসার কুকার / রাইস কুকার — নিয়মে presar/rais হতো, সাইটের
+    # pressure/rice-এর সঙ্গে মিলত না, লাইভ সার্চেও ওই শব্দ যেত
+    "প্রেসার": "pressure", "প্রেশার": "pressure", "রাইস": "rice",
+    # Banglish বানান — সাইটে খোঁজার সময় ইংরেজি রূপটা যাবে
+    "kukar": "cooker", "presar": "pressure", "rais": "rice",
+    "chopar": "chopper",
 }
 
 
@@ -128,11 +134,38 @@ def bengali_to_latin(word: str) -> str:
 
 
 def _phonetic_key(word: str) -> str:
-    """দুই লিপির নাম একই চাবিতে — ph=f, x=ks, c=k, দ্বিত্ব সরল।"""
-    w = bengali_to_latin(word) if re.search(r"[\u0980-\u09FF]", word or "") else (word or "").lower()
-    w = w.replace("ph", "f").replace("x", "ks").replace("c", "k")
+    """দুই লিপির নাম একই ধ্বনি-চাবিতে — কুকার/cooker/kukar/coocker একই।
+
+    নিয়ম: ph=f, ck=k, x=ks, v=b (ভ), z=j (জ), q=k, নরম c/g (ce, ci,
+    ge, gi) = s/j, বাকি c=k (ch অটুট, sch=sk), oo=u (কুকারের উ),
+    ee/ea=i, ou=u, ai=i (রাইস=rice), ay/ey=e, শেষের নীরব e বাদ,
+    দ্বিত্ব অক্ষর সরল (pp, ss), শেষের -ar/-or/-ur = -er (কুকারের
+    kukar আর cooker-এর kuker একই চাবি)। চাবি শুধু পুরো টোকেনের
+    সঙ্গে মেলে, তাই napa দিয়ে anapril আসে না।
+    """
+    raw = (word or "").strip().lower()
+    if re.search(r"[\u0980-\u09FF]", raw):
+        w = bengali_to_latin(raw)
+    else:
+        w = _TRANSLIT_DICT.get(raw, raw)
+    w = (w.replace("ph", "f").replace("sch", "sk").replace("ck", "k")
+          .replace("x", "ks").replace("v", "b").replace("z", "j")
+          .replace("q", "k"))
+    w = re.sub(r"c(?=[eiy])", "s", w)   # rice/center/city — নরম c
+    w = re.sub(r"g(?=[ei])", "j", w)    # digital/ginger — নরম g
+    w = w.replace("ch", "\x01").replace("c", "k").replace("\x01", "ch")
+    w = w.replace("bh", "b")            # ভ = bh = v = b
+    w = (w.replace("oo", "u").replace("ee", "i").replace("ea", "i")
+          .replace("ou", "u").replace("ai", "i")
+          .replace("ay", "e").replace("ey", "e").replace("iu", "u"))
     w = w.replace("myaks", "maks").replace("ya", "a")
-    w = re.sub(r"(.)\1+", r"\1", w)
+    if len(w) > 2 and w.endswith("y"):
+        w = w[:-1] + "i"                # happy = হ্যাপি
+    if len(w) > 3 and w.endswith("e") and w[-2] not in "aeiou":
+        w = w[:-1]                      # rice/pressure — নীরব e
+    w = re.sub(r"(.)\1+", r"\1", w)     # chopper/pressure — দ্বিত্ব সরল
+    if len(w) > 3:
+        w = re.sub(r"[aou]r$", "er", w)  # kukar/presur/sugar -> -er
     w = re.sub(r"[^a-z0-9]", "", w)
     return w
 
@@ -157,6 +190,11 @@ def extract_query_words(text: str) -> list:
         if len(w) < 3 and not w[0].isdigit():
             continue
         out.append(w)
+        # অভিধানের ইংরেজি রূপ আগে (কুকার -> cooker) — সাইটে খোঁজার
+        # শব্দ হিসেবে ধ্বনি-চাবি (kuker) চলবে না, আসল বানান লাগবে
+        latin = bengali_to_latin(w)
+        if latin and latin != w and latin not in out and len(latin) >= 3:
+            out.append(latin)
         key = _phonetic_key(w)
         if key and key != w and key not in out and len(key) >= 3:
             out.append(key)
