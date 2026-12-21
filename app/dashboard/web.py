@@ -15,6 +15,7 @@ from app import auth, models
 from app.catalog import website as website_catalog
 from app.config import settings
 from app.database import get_db
+from app.secrets_box import encrypt_secret
 from app.steadfast.client import SteadfastClient
 
 router = APIRouter(tags=["saas-dashboard"])
@@ -423,6 +424,10 @@ def settings_page(request: Request, db: Session = Depends(get_db)):
     csrf = auth.csrf_token(request)
     api_state = "✅ বসানো আছে (বদলাতে চাইলে নতুনটা লিখুন)" if shop and shop.steadfast_api_key else "বসানো হয়নি"
     secret_state = "✅ বসানো আছে (বদলাতে চাইলে নতুনটা লিখুন)" if shop and shop.steadfast_secret_key else "বসানো হয়নি"
+    wa_token_state = ("✅ বসানো আছে (বদলাতে চাইলে নতুনটা লিখুন)"
+                      if shop and shop.whatsapp_access_token_enc else "বসানো হয়নি")
+    wa_connected = bool(shop and shop.whatsapp_phone_number_id
+                        and shop.whatsapp_access_token_enc)
     body = f"""{_flash(request)}<div class="card"><h2>⚙️ দোকানের সেটিংস</h2>
     <form method="post" action="/dashboard/settings">
       <input type="hidden" name="csrf" value="{csrf}">
@@ -438,13 +443,23 @@ def settings_page(request: Request, db: Session = Depends(get_db)):
       <label>ডেলিভারি চার্জ — ঢাকার বাইরে (টাকা)</label>
       <input name="delivery_outside_dhaka" type="number" min="0" step="1"
              value="{esc(f'{shop.delivery_outside_dhaka:.0f}' if shop and shop.delivery_outside_dhaka is not None else '120')}">
+      <label>WhatsApp Phone Number ID (Meta থেকে) — {'🟢 বট যুক্ত' if wa_connected else '🔴 বট এখনো যুক্ত নয়'}</label>
+      <input name="whatsapp_phone_number_id" value="{esc(shop.whatsapp_phone_number_id if shop else '')}" placeholder="যেমন: 123456789012345">
+      <label>WhatsApp Business Account ID (WABA ID)</label>
+      <input name="whatsapp_waba_id" value="{esc(shop.whatsapp_waba_id if shop else '')}" placeholder="যেমন: 987654321098765">
+      <label>WhatsApp Access Token — {wa_token_state}</label>
+      <input name="whatsapp_access_token" type="password" autocomplete="off" placeholder="খালি রাখলে আগেরটাই থাকবে">
+      <label style="font-weight:400"><input type="checkbox" name="whatsapp_token_clear" value="yes" style="width:auto">
+        WhatsApp token মুছে ফেলুন (বটের সংযোগ বন্ধ হবে)</label>
       <label>Steadfast API Key — {api_state}</label>
       <input name="steadfast_api_key" type="password" autocomplete="off" placeholder="খালি রাখলে আগেরটাই থাকবে">
       <label>Steadfast Secret Key — {secret_state}</label>
       <input name="steadfast_secret_key" type="password" autocomplete="off" placeholder="খালি রাখলে আগেরটাই থাকবে">
       <button class="primary" type="submit">সেভ করুন</button>
     </form>
-    <p class="note">API key কখনো এই পেজে দেখানো হয় না।</p></div>"""
+    <p class="note">API key/token কখনো এই পেজে দেখানো হয় না — token এনক্রিপ্ট করে রাখা হয়।
+    Phone Number ID + token বসালেই এই নম্বরে আসা মেসেজে আপনার দোকানের বট উত্তর দেবে।
+    কীভাবে পাবেন: WHATSAPP-CONNECT-GUIDE.md দেখুন।</p></div>"""
     return _page("সেটিংস", body, user, request)
 
 
@@ -476,6 +491,22 @@ async def settings_submit(request: Request, db: Session = Depends(get_db)):
         shop.steadfast_api_key = data["steadfast_api_key"].strip()
     if data.get("steadfast_secret_key", "").strip():
         shop.steadfast_secret_key = data["steadfast_secret_key"].strip()
+    # WhatsApp সংযোগ — অন্য দোকান একই Phone ID দাবি করতে পারবে না
+    new_phone_id = data.get("whatsapp_phone_number_id", "").strip()
+    if new_phone_id and new_phone_id != (shop.whatsapp_phone_number_id or ""):
+        clash = (db.query(models.Shop)
+                 .filter(models.Shop.whatsapp_phone_number_id == new_phone_id,
+                         models.Shop.id != shop.id).first())
+        if clash:
+            return _redirect("/dashboard/settings",
+                             err="এই Phone Number ID অন্য দোকানে বসানো আছে।")
+    shop.whatsapp_phone_number_id = new_phone_id
+    shop.whatsapp_waba_id = data.get("whatsapp_waba_id", "").strip()
+    if data.get("whatsapp_token_clear") == "yes":
+        shop.whatsapp_access_token_enc = ""
+    elif data.get("whatsapp_access_token", "").strip():
+        shop.whatsapp_access_token_enc = encrypt_secret(
+            data["whatsapp_access_token"].strip())
     db.commit()
     # ওয়েবসাইট URL বদলালে পুরনো+নতুন সাইটের ক্যাটালগ ক্যাশ খালি —
     # পরের মেসেজ থেকেই বট নতুন সাইটের পণ্য দিয়ে উত্তর দেবে
@@ -563,6 +594,9 @@ def admin_users_page(request: Request, db: Session = Depends(get_db)):
         if shop is not None:
             shop_state = ("🟢 দোকান চালু" if shop.is_active
                           else "🔴 দোকান বন্ধ (বট উত্তর দেবে না)")
+            shop_state += (" · 🟢 WhatsApp যুক্ত" if shop.whatsapp_phone_number_id
+                           and shop.whatsapp_access_token_enc
+                           else " · 🔴 WhatsApp যুক্ত নয়")
         buttons = []
         if u.role == "admin":
             buttons.append('<span class="note">admin অ্যাকাউন্ট — বদলানো যাবে না</span>')
@@ -656,6 +690,38 @@ async def admin_reactivate(user_id: int, request: Request, db: Session = Depends
 @router.post("/admin/users/{user_id}/withdraw")
 async def admin_withdraw(user_id: int, request: Request, db: Session = Depends(get_db)):
     return await _admin_action(user_id, "withdraw", request, db)
+
+
+@router.post("/admin/users/{user_id}/whatsapp")
+async def admin_whatsapp(user_id: int, request: Request,
+                         db: Session = Depends(get_db)):
+    """Admin গ্রাহকের হয়ে WhatsApp Phone ID/WABA/token বসাতে পারেন।"""
+    user, redirect = _admin_only(request, db)
+    if redirect:
+        return redirect
+    data = await form_data(request)
+    if not auth.csrf_ok(request, data.get("csrf", "")):
+        return _redirect("/admin/users", err="আবার চেষ্টা করুন।")
+    target = db.get(models.User, user_id)
+    shop = db.get(models.Shop, target.shop_id) if target and target.shop_id else None
+    if not shop:
+        return _redirect("/admin/users", err="দোকান পাওয়া যায়নি।")
+    new_phone_id = data.get("whatsapp_phone_number_id", "").strip()
+    if new_phone_id:
+        clash = (db.query(models.Shop)
+                 .filter(models.Shop.whatsapp_phone_number_id == new_phone_id,
+                         models.Shop.id != shop.id).first())
+        if clash:
+            return _redirect("/admin/users",
+                             err="এই Phone Number ID অন্য দোকানে বসানো আছে।")
+    shop.whatsapp_phone_number_id = new_phone_id
+    shop.whatsapp_waba_id = data.get("whatsapp_waba_id", "").strip()
+    if data.get("whatsapp_access_token", "").strip():
+        shop.whatsapp_access_token_enc = encrypt_secret(
+            data["whatsapp_access_token"].strip())
+    db.commit()
+    return _redirect("/admin/users",
+                     msg=f"{shop.name}-এর WhatsApp সংযোগ সেভ হয়েছে।")
 
 
 @router.get("/admin/users/{user_id}/delete")
