@@ -24,7 +24,17 @@ _NEW_COLUMNS = {
         "steadfast_api_key": "TEXT DEFAULT ''",
         "steadfast_secret_key": "TEXT DEFAULT ''",
         "knowledge_text": "TEXT DEFAULT ''",
-        "is_active": None,  # dialect অনুযায়ী নিচে
+        "is_active": None,  # dialect অনুযায়ী নিচে (BOOLEAN DEFAULT TRUE)
+        # QB AI কন্ট্রোল — False মানে BOOLEAN DEFAULT FALSE
+        "channel_whatsapp_enabled": None,
+        "channel_messenger_enabled": False,
+        "channel_instagram_enabled": False,
+        "bot_paused": False,
+        "business_hours_enabled": False,
+        "business_hours_start": "VARCHAR(5) DEFAULT '09:00'",
+        "business_hours_end": "VARCHAR(5) DEFAULT '22:00'",
+        "outside_hours_message": "TEXT DEFAULT ''",
+        "reply_delay_seconds": "INTEGER DEFAULT 0",
     },
 }
 
@@ -41,8 +51,10 @@ def _ensure_columns(bind):
             for name, ddl in columns.items():
                 if name in existing:
                     continue
-                if ddl is None:  # boolean
+                if ddl is None:  # boolean, default True
                     ddl = "BOOLEAN DEFAULT TRUE" if is_pg else "BOOLEAN DEFAULT 1"
+                elif ddl is False:  # boolean, default False
+                    ddl = "BOOLEAN DEFAULT FALSE" if is_pg else "BOOLEAN DEFAULT 0"
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 

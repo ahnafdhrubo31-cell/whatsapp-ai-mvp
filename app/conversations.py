@@ -206,8 +206,11 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None,
     # সেখান থেকেই (env CATALOGUE_URL তখন চলবে না), নলেজ বেসও সেখান থেকে
     # webhook phone id দিয়ে দোকান মিললে সেই context-ই আসে; না হলে default
     shop_ctx = shop_ctx or get_bot_shop_context()
-    if not shop_ctx.is_active:
-        return ""  # দোকান hold/inactive — বট চুপ থাকবে, উত্তর পাঠানো হবে না
+    decision, outside_message = shop_ctx.gate_decision("whatsapp")
+    if decision == "silent":
+        return ""  # hold/pause/চ্যানেল বন্ধ — বট চুপ, উত্তর পাঠানো হবে না
+    if decision == "outside_hours":
+        return outside_message
     catalogue_url = shop_ctx.catalogue_url
     shop_name = shop_ctx.shop_name or settings.SHOP_NAME
     # আসল প্রোডাক্ট ওয়েবসাইট থেকে (URL-ভিত্তিক ক্যাশ) — সাইট ডাউন থাকলে নমুনা
@@ -423,8 +426,13 @@ def handle_incoming(wa_id: str, msg_type: str, body: str = "",
     wa_client দিলে প্রোডাক্টের ছবি সরাসরি WhatsApp-এ পাঠানো যায়।
     """
     shop_ctx = shop_ctx or get_bot_shop_context()
-    if not shop_ctx.is_active:
+    # Hold / Pause Bot / WhatsApp সুইচ বন্ধ = চুপ; ব্যবসার সময়ের
+    # বাইরে = সেট করা বার্তা (AI উত্তর নয়)
+    decision, outside_message = shop_ctx.gate_decision("whatsapp")
+    if decision == "silent":
         return ""
+    if decision == "outside_hours":
+        return outside_message
     if msg_type == "image":
         return handle_image(wa_id, media_bytes, filename, wa_client)
     if msg_type in ("audio", "voice"):

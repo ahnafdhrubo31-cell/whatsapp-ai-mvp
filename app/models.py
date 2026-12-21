@@ -24,6 +24,23 @@ class Shop(Base):
     steadfast_secret_key = Column(Text, default="")
     knowledge_text = Column(Text, default="")  # FAQ / দোকানের তথ্য (নলেজ বেস)
     is_active = Column(Boolean, default=True)  # admin approve না করলে False
+    # ---- QB AI কন্ট্রোল (ড্যাশবোর্ডের সুইচ) ----
+    # চ্যানেল সুইচ: WhatsApp বন্ধ থাকলে বট ওই চ্যানেলে চুপ থাকবে।
+    # Messenger/Instagram এখনো যুক্ত হয়নি — সুইচটা পছন্দ হিসেবে সেভ থাকে।
+    channel_whatsapp_enabled = Column(Boolean, default=True)
+    channel_messenger_enabled = Column(Boolean, default=False)
+    channel_instagram_enabled = Column(Boolean, default=False)
+    bot_paused = Column(Boolean, default=False)  # Pause Bot — সব উত্তর বন্ধ
+    # ব্যবসার সময় (Asia/Dhaka): চালু থাকলে সময়ের বাইরে শুধু
+    # outside_hours_message যাবে, AI উত্তর নয়
+    business_hours_enabled = Column(Boolean, default=False)
+    business_hours_start = Column(String(5), default="09:00")  # HH:MM
+    business_hours_end = Column(String(5), default="22:00")  # HH:MM
+    outside_hours_message = Column(
+        Text,
+        default="ধন্যবাদ মেসেজ করার জন্য। এখন আমাদের ব্যবসার সময়ের বাইরে, "
+                "সময় হলে আমরা উত্তর দেব।")
+    reply_delay_seconds = Column(Integer, default=0)  # 0–20, typing দেখিয়ে অপেক্ষা
     created_at = Column(DateTime, default=datetime.utcnow)
 
 

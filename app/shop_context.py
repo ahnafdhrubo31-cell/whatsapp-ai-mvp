@@ -7,6 +7,8 @@ default/admin shop (আগের আচরণ) — env CATALOGUE_URL তখন�
 ড্যাশবোর্ডে URL বসানো নেই।
 """
 from dataclasses import dataclass, field
+from datetime import datetime, time as dt_time
+from zoneinfo import ZoneInfo
 
 from app import models
 from app.catalog.crawler import normalize_base_url
@@ -31,11 +33,74 @@ class BotShopContext:
     whatsapp_waba_id: str = ""
     whatsapp_access_token: str = field(default="", repr=False)
     routed_by_phone_id: bool = False  # webhook-এর phone id দিয়ে মিলেছে কিনা
+    # ---- QB AI কন্ট্রোল (ড্যাশবোর্ডের সুইচ) ----
+    channel_whatsapp_enabled: bool = True
+    channel_messenger_enabled: bool = False
+    channel_instagram_enabled: bool = False
+    bot_paused: bool = False
+    business_hours_enabled: bool = False
+    business_hours_start: str = "09:00"
+    business_hours_end: str = "22:00"
+    outside_hours_message: str = ""
+    reply_delay_seconds: int = 0
 
     @property
     def catalogue_url(self) -> str:
         """কার্যকর ক্যাটালগ URL — ড্যাশবোর্ডেরটা আগে, না থাকলে env।"""
         return self.website_url or normalize_base_url(settings.CATALOGUE_URL)
+
+    def channel_enabled(self, channel: str = "whatsapp") -> bool:
+        return bool(getattr(self, f"channel_{channel}_enabled", True))
+
+    def is_within_business_hours(self, now: datetime | None = None) -> bool:
+        """ব্যবসার সময়ের ভিতরে কিনা (Asia/Dhaka)।
+
+        ফিচার বন্ধ থাকলে, সময় ভুল লেখা থাকলে, বা শুরু=শেষ (২৪ ঘণ্টা)
+        হলে True — ভুল সেটিংসে বট অকারণে থামবে না। রাত পেরোনো
+        সময়ও চলে (যেমন 22:00–02:00)।
+        """
+        if not self.business_hours_enabled:
+            return True
+        start = _parse_hhmm(self.business_hours_start)
+        end = _parse_hhmm(self.business_hours_end)
+        if start is None or end is None or start == end:
+            return True
+        if now is None:
+            now = datetime.now(ZoneInfo("Asia/Dhaka"))
+        elif now.tzinfo is not None:
+            now = now.astimezone(ZoneInfo("Asia/Dhaka"))
+        current = now.time()
+        if start < end:
+            return start <= current < end
+        return current >= start or current < end  # রাত পেরোনো
+
+    def gate_decision(self, channel: str = "whatsapp",
+                      now: datetime | None = None) -> tuple[str, str]:
+        """মেসেজে বট কী করবে: ("reply", "") / ("silent", "") /
+        ("outside_hours", বার্তা)।
+
+        Hold, Pause Bot, বা ওই চ্যানেলের সুইচ বন্ধ থাকলে silent —
+        কোনো উত্তরই যাবে না (আসা মেসেজ ড্যাশবোর্ডে থাকবে)।
+        ব্যবসার সময়ের বাইরে AI উত্তরের বদলে সেট করা বার্তাটা যাবে।
+        """
+        if not self.is_active or self.bot_paused:
+            return ("silent", "")
+        if not self.channel_enabled(channel):
+            return ("silent", "")
+        if not self.is_within_business_hours(now):
+            message = (self.outside_hours_message or "").strip() or (
+                "ধন্যবাদ মেসেজ করার জন্য। এখন আমাদের ব্যবসার সময়ের বাইরে, "
+                "সময় হলে আমরা উত্তর দেব।")
+            return ("outside_hours", message)
+        return ("reply", "")
+
+
+def _parse_hhmm(value: str) -> dt_time | None:
+    try:
+        hour, minute = (value or "").strip().split(":")
+        return dt_time(int(hour), int(minute))
+    except (ValueError, AttributeError):
+        return None
 
 
 def _context_from_shop(shop) -> BotShopContext:
@@ -52,6 +117,24 @@ def _context_from_shop(shop) -> BotShopContext:
         whatsapp_waba_id=(shop.whatsapp_waba_id or "").strip(),
         whatsapp_access_token=decrypt_secret(
             shop.whatsapp_access_token_enc or ""),
+        # পুরনো DB-তে NULL থাকলে WhatsApp চালু, বাকি সব বন্ধ ধরা হয়
+        channel_whatsapp_enabled=(
+            getattr(shop, "channel_whatsapp_enabled", None) is not False),
+        channel_messenger_enabled=bool(
+            getattr(shop, "channel_messenger_enabled", False)),
+        channel_instagram_enabled=bool(
+            getattr(shop, "channel_instagram_enabled", False)),
+        bot_paused=bool(getattr(shop, "bot_paused", False)),
+        business_hours_enabled=bool(
+            getattr(shop, "business_hours_enabled", False)),
+        business_hours_start=(
+            getattr(shop, "business_hours_start", "") or "09:00"),
+        business_hours_end=(
+            getattr(shop, "business_hours_end", "") or "22:00"),
+        outside_hours_message=(
+            getattr(shop, "outside_hours_message", "") or ""),
+        reply_delay_seconds=max(0, min(20, int(
+            getattr(shop, "reply_delay_seconds", 0) or 0))),
     )
 
 

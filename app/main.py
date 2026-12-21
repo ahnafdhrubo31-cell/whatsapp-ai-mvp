@@ -4,6 +4,7 @@ Webhook যাচাই (GET) + মেসেজ গ্রহণ (POST) + ড্�
 MOCK_MODE=true (ডিফল্ট) হলে কোনো আসল Meta/Steadfast কল হয় না।
 """
 from datetime import datetime
+from time import sleep as _delay_sleep
 
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import PlainTextResponse
@@ -85,18 +86,46 @@ async def receive_webhook(request: Request):
     return {"ok": True}
 
 
+def _incoming_label(m: dict, mtype: str) -> str:
+    """ড্যাশবোর্ড লগের জন্য আসা মেসেজের ছোট রূপ।"""
+    if mtype == "text":
+        return m.get("text", {}).get("body", "")
+    if mtype == "image":
+        return "[ছবি] " + m.get("image", {}).get("caption", "")
+    if mtype in ("audio", "voice"):
+        return "[ভয়েস মেসেজ]"
+    return f"[{mtype}]"
+
+
 def _handle_message(m: dict, wa: WhatsAppClient, shop_ctx):
     if not _claim_message(m.get("id", "")):
         return  # Meta retry — এই মেসেজের উত্তর আগেই গেছে
+    wa_id = m.get("from", "")
+    mtype = m.get("type", "text")
+    # QB AI কন্ট্রোল: hold/pause/WhatsApp সুইচ বন্ধ হলে typing-ও নয়,
+    # উত্তরও নয় — শুধু আসা মেসেজটা ড্যাশবোর্ডে লগ হবে
+    decision, outside_message = shop_ctx.gate_decision("whatsapp")
+    if decision == "silent":
+        incoming_text = _incoming_label(m, mtype)
+        _log_conversation(wa_id, mtype, incoming_text, "", m.get("id", ""),
+                          shop_id=shop_ctx.shop_id or 1)
+        return
     # উত্তর তৈরির আগেই read + "লিখছে…" — best effort
     try:
         wa.mark_read_typing(m.get("id", ""))
     except Exception as e:
         print(f"[webhook] typing indicator failed: {e}")
-    wa_id = m.get("from", "")
-    mtype = m.get("type", "text")
+    # Reply Delay: typing ডট দেখিয়ে নির্দিষ্ট সেকেন্ড অপেক্ষা —
+    # মানুষের মতো স্বাভাবিক লাগে, ক্রেতাও বোঝে উত্তর আসছে
+    delay = max(0, min(20, int(getattr(shop_ctx, "reply_delay_seconds", 0) or 0)))
+    if delay:
+        _delay_sleep(delay)
     incoming_text = ""
-    if mtype == "text":
+    if decision == "outside_hours":
+        # ব্যবসার সময়ের বাইরে AI উত্তর নয়, সেট করা বার্তাটাই যাবে
+        incoming_text = _incoming_label(m, mtype)
+        reply = outside_message
+    elif mtype == "text":
         incoming_text = m.get("text", {}).get("body", "")
         reply = handle_incoming(wa_id, "text", body=incoming_text,
                                 wa_client=wa, shop_ctx=shop_ctx)
