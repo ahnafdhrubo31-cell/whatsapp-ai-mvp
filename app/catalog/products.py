@@ -78,6 +78,7 @@ _TRANSLIT_DICT = {
     "ওমিপ্রাজল": "omeprazole", "ইসোমিপ্রাজল": "esomeprazole",
     "অ্যান্টিবায়োটিক": "antibiotic", "ট্যাবলেট": "tablet",
     "ক্যাপসুল": "capsule", "সিরাপ": "syrup", "মধু": "honey",
+    "হানি": "honey", "পিওর": "pure", "খাঁটি": "pure", "খাটি": "pure",
 }
 
 
