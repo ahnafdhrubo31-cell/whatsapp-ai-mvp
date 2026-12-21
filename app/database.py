@@ -1,11 +1,46 @@
-"""Database — MVP ট্রায়ালের জন্য SQLite; পরে DATABASE_URL বদলে Postgres করা যাবে।"""
+"""Database — লোকালে SQLite, লাইভে (Render) DATABASE_URL দিয়ে Postgres।
+
+Render-এর ফ্রি সার্ভারে ফাইল থাকে না, তাই SQLite ডাটাবেস প্রতিবার
+deploy/restart-এ মুছে যায় (অ্যাকাউন্ট হারিয়ে যেত)। লাইভে Render
+Postgres-এর Internal Database URL DATABASE_URL env-এ বসাতে হবে —
+তাহলেই ডেটা স্থায়ী থাকবে।
+"""
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from app.config import settings
 
-connect_args = {"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(settings.DATABASE_URL, connect_args=connect_args)
+
+def normalize_database_url(url: str) -> str:
+    """Render/Heroku-ধাঁচের Postgres URL-কে SQLAlchemy + psycopg (v3)
+    রূপে আনা। Render URL দেয় `postgresql://...` (কখনো পুরনো
+    `postgres://...`) — ড্রাইভার না বললে SQLAlchemy psycopg2 খোঁজে,
+    যেটা আমাদের requirements-এ নেই; তাই `+psycopg` বসানো হয়।"""
+    url = (url or "").strip()
+    for prefix in ("postgres://", "postgresql://",
+                   "postgresql+psycopg2://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
+DATABASE_URL = normalize_database_url(settings.DATABASE_URL)
+
+if DATABASE_URL.startswith("sqlite"):
+    engine = create_engine(
+        DATABASE_URL, connect_args={"check_same_thread": False})
+else:
+    # Postgres: Render ফাঁকা connection কেটে দেয়, তাই pool_pre_ping
+    # দিয়ে মরা connection আগেই ধরা হয়; pool_recycle পুরনো
+    # connection নিয়মিত বদলে দেয় (ফ্রি DB-তে connection সীমা কম,
+    # তাই pool ছোট রাখা)।
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        pool_size=5,
+        max_overflow=5,
+    )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 

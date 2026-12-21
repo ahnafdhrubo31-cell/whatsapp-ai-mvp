@@ -1,4 +1,7 @@
-"""ডেটা মডেল — workspace_id দিয়ে প্রতিটা দোকানের ডেটা আলাদা থাকে (SaaS-এর ভিত্তি)।"""
+"""ডেটা মডেল — workspace_id দিয়ে প্রতিটা দোকানের ডেটা আলাদা থাকে (SaaS-এর ভিত্তি)।
+
+Postgres VARCHAR-এর দৈর্ঘ্য কড়াভাবে মানে (SQLite মানে না), তাই
+নাম/URL/ছবির লিংকের কলামগুলো যথেষ্ট চওড়া রাখা হয়েছে।"""
 from datetime import datetime
 from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text
 
@@ -10,7 +13,7 @@ class Shop(Base):
     id = Column(Integer, primary_key=True)
     name = Column(String(200), default="ধ্রুব শপ")
     owner_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
-    website_url = Column(String(500), default="")  # URL-only ক্যাটালগ সিঙ্ক
+    website_url = Column(String(1000), default="")  # URL-only ক্যাটালগ সিঙ্ক
     whatsapp_number = Column(String(30), default="")  # দোকানের WhatsApp নম্বর
     whatsapp_phone_number_id = Column(String(100), default="")  # Meta Phone ID
     whatsapp_waba_id = Column(String(100), default="")  # WhatsApp Business Account ID
@@ -49,7 +52,7 @@ class User(Base):
     __tablename__ = "users"
     id = Column(Integer, primary_key=True)
     name = Column(String(200), default="")
-    email = Column(String(200), unique=True, nullable=False)
+    email = Column(String(320), unique=True, nullable=False)
     password_hash = Column(String(300), nullable=False)  # pbkdf2, আসল পাসওয়ার্ড নয়
     role = Column(String(20), default="owner")  # admin / owner
     # pending / approved / rejected / suspended (hold)
@@ -84,12 +87,12 @@ class Product(Base):
     id = Column(Integer, primary_key=True)
     shop_id = Column(Integer, default=1)
     sku = Column(String(50), unique=True, nullable=False)
-    name = Column(String(200), nullable=False)
-    name_bn = Column(String(200), default="")
+    name = Column(String(500), nullable=False)
+    name_bn = Column(String(500), default="")
     price = Column(Float, nullable=False)  # টাকা
     stock = Column(Integer, default=0)
-    variants = Column(String(500), default="")  # যেমন: "S,M,L | লাল,নীল"
-    image_url = Column(String(500), default="")
+    variants = Column(String(1000), default="")  # যেমন: "S,M,L | লাল,নীল"
+    image_url = Column(String(1000), default="")
     is_active = Column(Boolean, default=True)
 
 class Customer(Base):
@@ -98,7 +101,7 @@ class Customer(Base):
     shop_id = Column(Integer, default=1)
     wa_id = Column(String(50), unique=True, nullable=False)  # WhatsApp নম্বর
     name = Column(String(200), default="")
-    phone = Column(String(20), default="")
+    phone = Column(String(30), default="")
     address = Column(Text, default="")
     opted_out_followup = Column(Boolean, default=False)
     last_message_at = Column(DateTime, nullable=True)
@@ -123,7 +126,7 @@ class Message(Base):
     direction = Column(String(10), default="in")  # in / out
     msg_type = Column(String(20), default="text")  # text/image/audio
     body = Column(Text, default="")
-    media_id = Column(String(200), default="")
+    media_id = Column(String(300), default="")
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class Order(Base):
@@ -133,11 +136,11 @@ class Order(Base):
     shop_id = Column(Integer, default=1)
     customer_wa_id = Column(String(50), nullable=False)
     customer_name = Column(String(200), default="")
-    phone = Column(String(20), default="")
+    phone = Column(String(30), default="")
     address = Column(Text, default="")
     product_sku = Column(String(50), default="")
-    product_name = Column(String(200), default="")
-    variant = Column(String(100), default="")
+    product_name = Column(String(500), default="")
+    variant = Column(String(200), default="")
     quantity = Column(Integer, default=1)
     unit_price = Column(Float, default=0)
     delivery_charge = Column(Float, default=0)
