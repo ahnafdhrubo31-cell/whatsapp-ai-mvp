@@ -74,8 +74,20 @@ class WhatsAppClient:
         return r.json()
 
     def download_media(self, media_id: str) -> bytes:
-        """ছবি/ভয়েস ডাউনলোড — mock-এ খালি বাইট; আসল পথে Graph API দিয়ে URL নিয়ে ডাউনলোড।"""
-        if self.mock:
-            return b""
-        # TODO (লাইভে): GET /{media_id} -> url, তারপর Bearer টোকেন দিয়ে ডাউনলোড
-        raise NotImplementedError("TODO: Graph API media download বাস্তবায়ন করুন")
+        return self.download_media_with_mime(media_id)[0]
+
+    def download_media_with_mime(self, media_id: str):
+        """Meta media id -> (bytes, mime). Graph: GET /{id} url, Bearer দিয়ে ডাউনলোড।"""
+        if self.mock or not media_id:
+            return b"", ""
+        headers = {"Authorization": f"Bearer {self.token}"}
+        meta = httpx.get(f"https://graph.facebook.com/{settings.WHATSAPP_API_VERSION}/{media_id}",
+                         headers=headers, timeout=20)
+        meta.raise_for_status()
+        info = meta.json()
+        url, mime = info.get("url", ""), info.get("mime_type", "")
+        if not url:
+            raise ValueError("media url missing")
+        r = httpx.get(url, headers=headers, timeout=30, follow_redirects=True)
+        r.raise_for_status()
+        return r.content, mime or r.headers.get("content-type", "")
