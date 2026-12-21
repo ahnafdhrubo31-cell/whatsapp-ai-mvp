@@ -3,7 +3,10 @@
 Agentrix-ধাঁচের ফ্লো: রেজিস্ট্রেশন -> admin approve -> auto ড্যাশবোর্ড।
 পেজগুলো server-rendered বাংলা HTML; ফর্ম urlencoded (নতুন dependency নয়)।
 """
+import hmac
 import html
+import logging
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, quote
 
 from fastapi import APIRouter, Depends, Request
@@ -15,10 +18,12 @@ from app import auth, models
 from app.catalog import website as website_catalog
 from app.config import settings
 from app.database import get_db
+from app.mailer import send_password_reset_email
 from app.secrets_box import encrypt_secret
 from app.steadfast.client import SteadfastClient
 
 router = APIRouter(tags=["saas-dashboard"])
+log = logging.getLogger(__name__)
 
 _CSS = """
 * { box-sizing: border-box; }
@@ -187,6 +192,7 @@ def login_page(request: Request):
       <label>পাসওয়ার্ড</label><input name="password" type="password" required>
       <button class="primary" type="submit">লগইন</button>
     </form>
+    <p class="note"><a href="/forgot-password">পাসওয়ার্ড ভুলে গেছেন?</a></p>
     <p class="note">অ্যাকাউন্ট নেই? <a href="/register">রেজিস্ট্রেশন করুন</a></p></div>"""
     return _page("লগইন", body)
 
@@ -233,6 +239,143 @@ def pending_page(request: Request, db: Session = Depends(get_db)):
     আমরা যাচাই করে অনুমোদন দিলেই আপনার ড্যাশবোর্ড খুলে যাবে।</p>
     <p class="note">কিছুক্ষণ পর আবার লগইন করে দেখুন।</p></div>"""
     return _page("অনুমোদনের অপেক্ষায়", body, user, request)
+
+
+# ---------------- পাসওয়ার্ড ভুলে গেলে ----------------
+
+_FORGOT_GENERIC = ("এই ইমেইলে অ্যাকাউন্ট থাকলে পাসওয়ার্ড বদলানোর লিংক "
+                   "পাঠানো হয়েছে। ইমেইল না এলে আমাদের সঙ্গে যোগাযোগ করুন — "
+                   "admin পেজ থেকে লিংক বানিয়ে দেওয়া যাবে।")
+
+
+def _reset_url(request: Request, token: str) -> str:
+    base = settings.APP_BASE_URL or str(request.base_url).rstrip("/")
+    return f"{base}/reset-password?token={quote(token)}"
+
+
+@router.get("/forgot-password")
+def forgot_password_page(request: Request):
+    body = f"""{_flash(request)}<div class="card authbox">
+    <h2>পাসওয়ার্ড ভুলে গেছেন?</h2>
+    <p class="note">অ্যাকাউন্টের ইমেইল দিন — পাসওয়ার্ড বদলানোর লিংক পাঠানো হবে।
+    লিংকটা ১ ঘণ্টা চলবে, একবারই ব্যবহার করা যাবে।</p>
+    <form method="post" action="/forgot-password">
+      <label>ইমেইল</label><input name="email" type="email" required>
+      <button class="primary" type="submit">রিসেট লিংক পাঠান</button>
+    </form>
+    <p class="note"><a href="/login">← লগইনে ফিরুন</a></p></div>"""
+    return _page("পাসওয়ার্ড ভুলে গেছেন", body)
+
+
+@router.post("/forgot-password")
+async def forgot_password_submit(request: Request, db: Session = Depends(get_db)):
+    data = await form_data(request)
+    email = data.get("email", "").strip().lower()
+    user = db.query(models.User).filter(models.User.email == email).first()
+    if user:
+        # ঘন ঘন অনুরোধে ইমেইল-বোমা ঠেকানো: ২ মিনিটের মধ্যে আবার নয়
+        recent = auth.pending_reset_request(db, user)
+        too_soon = (recent is not None and recent.created_by == "self"
+                    and recent.created_at > datetime.utcnow() - timedelta(minutes=2))
+        if not too_soon:
+            token = auth.create_password_reset_token(db, user, created_by="self")
+            sent = send_password_reset_email(
+                user.email, user.name, _reset_url(request, token))
+            # token কখনো লগে নয়; SMTP না থাকলে admin পেজে অনুরোধটা দেখাবে
+            log.info("password reset requested user_id=%s email_sent=%s",
+                     user.id, sent)
+    # অ্যাকাউন্ট আছে কিনা বোঝা যাবে না — সবার জন্য একই বার্তা
+    return _redirect("/forgot-password", msg=_FORGOT_GENERIC)
+
+
+@router.get("/reset-password")
+def reset_password_page(request: Request, db: Session = Depends(get_db)):
+    token = request.query_params.get("token", "")
+    user = auth.user_for_reset_token(db, token)
+    if user is None:
+        body = f"""{_flash(request)}<div class="card authbox">
+        <h2>লিংকটা কাজ করছে না</h2>
+        <p>মেয়াদ শেষ হয়ে গেছে, অথবা লিংকটা আগেই ব্যবহার হয়েছে।</p>
+        <p class="note"><a href="/forgot-password">আবার রিসেট লিংক চান</a> ·
+        <a href="/login">লগইন</a></p></div>"""
+        return _page("পাসওয়ার্ড বদলানো", body)
+    body = f"""{_flash(request)}<div class="card authbox">
+    <h2>নতুন পাসওয়ার্ড দিন</h2>
+    <p class="note">{esc(user.email)} অ্যাকাউন্টের জন্য নতুন পাসওয়ার্ড বসান।
+    বসালেই সব জায়গা থেকে লগআউট হয়ে যাবে, নতুন পাসওয়ার্ডে আবার লগইন করতে হবে।</p>
+    <form method="post" action="/reset-password">
+      <input type="hidden" name="token" value="{esc(token)}">
+      <label>নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)</label>
+      <input name="password" type="password" required autocomplete="new-password">
+      <label>আবার লিখুন</label>
+      <input name="password_confirm" type="password" required autocomplete="new-password">
+      <button class="primary" type="submit">পাসওয়ার্ড বদলান</button>
+    </form></div>"""
+    return _page("নতুন পাসওয়ার্ড", body)
+
+
+@router.post("/reset-password")
+async def reset_password_submit(request: Request, db: Session = Depends(get_db)):
+    data = await form_data(request)
+    token = data.get("token", "")
+    if data.get("password", "") != data.get("password_confirm", ""):
+        return _redirect(f"/reset-password?token={quote(token)}",
+                         err="দুইবার লেখা পাসওয়ার্ড মেলেনি।")
+    user, error = auth.reset_password_with_token(db, token, data.get("password", ""))
+    if error:
+        if auth.user_for_reset_token(db, token) is None:
+            return _redirect("/forgot-password", err=error)
+        return _redirect(f"/reset-password?token={quote(token)}", err=error)
+    return _redirect("/login", msg="পাসওয়ার্ড বদলানো হয়েছে। নতুন পাসওয়ার্ড দিয়ে লগইন করুন।")
+
+
+# admin নিজে আটকে গেলে এককালীন উদ্ধার: Render env-এ ADMIN_RECOVERY_CODE
+# (কমপক্ষে ২০ অক্ষর) বসালেই শুধু এই পেজ খোলে; কাজ শেষে env মুছে ফেলতে হবে।
+def _recovery_enabled() -> bool:
+    return len(settings.ADMIN_RECOVERY_CODE) >= 20
+
+
+@router.get("/admin-recovery")
+def admin_recovery_page(request: Request):
+    if not _recovery_enabled():
+        return _redirect("/login")
+    body = f"""{_flash(request)}<div class="card authbox">
+    <h2>admin পাসওয়ার্ড উদ্ধার</h2>
+    <p class="note">Render-এ বসানো গোপন উদ্ধার-কোড দিয়ে admin অ্যাকাউন্টের
+    নতুন পাসওয়ার্ড বসান। হয়ে গেলে Render env থেকে ADMIN_RECOVERY_CODE
+    অবশ্যই মুছে ফেলুন।</p>
+    <form method="post" action="/admin-recovery">
+      <label>গোপন উদ্ধার-কোড</label>
+      <input name="code" type="password" required autocomplete="off">
+      <label>নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)</label>
+      <input name="password" type="password" required autocomplete="new-password">
+      <label>আবার লিখুন</label>
+      <input name="password_confirm" type="password" required autocomplete="new-password">
+      <button class="primary" type="submit">admin পাসওয়ার্ড বদলান</button>
+    </form></div>"""
+    return _page("admin পাসওয়ার্ড উদ্ধার", body)
+
+
+@router.post("/admin-recovery")
+async def admin_recovery_submit(request: Request, db: Session = Depends(get_db)):
+    if not _recovery_enabled():
+        return _redirect("/login")
+    data = await form_data(request)
+    if not hmac.compare_digest(data.get("code", ""), settings.ADMIN_RECOVERY_CODE):
+        log.warning("admin recovery: wrong code")
+        return _redirect("/admin-recovery", err="কোড মেলেনি।")
+    if data.get("password", "") != data.get("password_confirm", ""):
+        return _redirect("/admin-recovery", err="দুইবার লেখা পাসওয়ার্ড মেলেনি।")
+    user = auth.admin_user(db)
+    if user is None:
+        return _redirect("/admin-recovery", err="admin অ্যাকাউন্ট পাওয়া যায়নি।")
+    error = auth.admin_set_password(db, user, data.get("password", ""))
+    if error:
+        return _redirect("/admin-recovery", err=error)
+    log.info("admin recovery: password reset user_id=%s", user.id)
+    return _redirect("/login",
+                     msg="admin পাসওয়ার্ড বদলানো হয়েছে। এখন Render env থেকে "
+                         "ADMIN_RECOVERY_CODE মুছে ফেলুন, তারপর লগইন করুন।")
 
 
 # ---------------- ড্যাশবোর্ড ----------------
@@ -597,9 +740,15 @@ def admin_users_page(request: Request, db: Session = Depends(get_db)):
             shop_state += (" · 🟢 WhatsApp যুক্ত" if shop.whatsapp_phone_number_id
                            and shop.whatsapp_access_token_enc
                            else " · 🔴 WhatsApp যুক্ত নয়")
+        pending_reset = auth.pending_reset_request(db, u)
+        reset_note = ""
+        if pending_reset is not None and pending_reset.created_by == "self":
+            reset_note = ('<br><span class="note">🔑 পাসওয়ার্ড রিসেট চেয়েছে '
+                          f"({esc(str(pending_reset.created_at)[:16])}) — "
+                          "রিসেট লিংক বানিয়ে পাঠান</span>")
         buttons = []
         if u.role == "admin":
-            buttons.append('<span class="note">admin অ্যাকাউন্ট — বদলানো যাবে না</span>')
+            buttons.append('<span class="note">admin অ্যাকাউন্ট — hold/মোছা যাবে না</span>')
         else:
             if u.status == "pending":
                 buttons.append(_action_form(u.id, "approve", "✅ অনুমোদন", csrf))
@@ -615,7 +764,12 @@ def admin_users_page(request: Request, db: Session = Depends(get_db)):
             buttons.append(
                 f'<a href="/admin/users/{u.id}/delete">'
                 f'<button class="primary small danger" type="button">🗑️ মুছে ফেলুন</button></a>')
-        trs += (f"<tr><td>{esc(u.name)}<br><span class='note'>{esc(u.email)}</span></td>"
+        buttons.append(_action_form(u.id, "reset-link", "🔑 রিসেট লিংক", csrf, "ghost"))
+        buttons.append(
+            f'<a href="/admin/users/{u.id}/set-password">'
+            f'<button class="primary small ghost" type="button">🔒 পাসওয়ার্ড বসান</button></a>')
+        trs += (f"<tr><td>{esc(u.name)}<br><span class='note'>{esc(u.email)}</span>"
+                f"{reset_note}</td>"
                 f"<td>{esc(shop.name if shop else '—')}<br>"
                 f"<span class='note'>{esc(shop.website_url if shop else '')} "
                 f"{esc(shop.whatsapp_number if shop else '')}</span><br>"
@@ -722,6 +876,84 @@ async def admin_whatsapp(user_id: int, request: Request,
     db.commit()
     return _redirect("/admin/users",
                      msg=f"{shop.name}-এর WhatsApp সংযোগ সেভ হয়েছে।")
+
+
+@router.post("/admin/users/{user_id}/reset-link")
+async def admin_reset_link(user_id: int, request: Request,
+                           db: Session = Depends(get_db)):
+    """গ্রাহকের জন্য রিসেট লিংক বানানো — লিংকটা এই পেজেই একবার দেখায়
+    (URL-এ পাঠানো হয় না), admin নিজে WhatsApp/ইমেইলে পাঠাবেন।"""
+    user, redirect = _admin_only(request, db)
+    if redirect:
+        return redirect
+    data = await form_data(request)
+    if not auth.csrf_ok(request, data.get("csrf", "")):
+        return _redirect("/admin/users", err="আবার চেষ্টা করুন।")
+    target = db.get(models.User, user_id)
+    if not target:
+        return _redirect("/admin/users", err="ব্যবহারকারী পাওয়া যায়নি।")
+    token = auth.create_password_reset_token(db, target, created_by="admin")
+    link = _reset_url(request, token)
+    body = f"""<div class="card authbox">
+    <h2>🔑 পাসওয়ার্ড রিসেট লিংক</h2>
+    <p><b>{esc(target.name)}</b> ({esc(target.email)})-এর জন্য লিংক তৈরি।
+    কপি করে তাকে পাঠিয়ে দিন।</p>
+    <label>লিংক (১ ঘণ্টা চলবে, একবারই ব্যবহার হবে)</label>
+    <input readonly value="{esc(link)}" onclick="this.select()">
+    <p class="note">এই লিংক যার কাছে যাবে সে-ই পাসওয়ার্ড বদলাতে পারবে —
+    শুধু আসল গ্রাহককেই পাঠান। নতুন লিংক বানালে আগেরটা বাতিল হয়ে যাবে।</p>
+    <p class="note"><a href="/admin/users">← ব্যবহারকারী তালিকায় ফিরুন</a></p></div>"""
+    return _page("রিসেট লিংক", body, user, request)
+
+
+@router.get("/admin/users/{user_id}/set-password")
+def admin_set_password_page(user_id: int, request: Request,
+                            db: Session = Depends(get_db)):
+    user, redirect = _admin_only(request, db)
+    if redirect:
+        return redirect
+    target = db.get(models.User, user_id)
+    if not target:
+        return _redirect("/admin/users", err="ব্যবহারকারী পাওয়া যায়নি।")
+    csrf = auth.csrf_token(request)
+    body = f"""{_flash(request)}<div class="card authbox">
+    <h2>🔒 পাসওয়ার্ড বসান</h2>
+    <p><b>{esc(target.name)}</b> ({esc(target.email)})-এর নতুন পাসওয়ার্ড বসান।
+    বসালেই তার সব লগইন বাতিল হয়ে যাবে; নতুন পাসওয়ার্ডটা তাকে জানিয়ে দিন,
+    লগইন করে সে নিজের মতো বদলে নিতে পারবে (রিসেট লিংক দিয়ে)।</p>
+    <form method="post" action="/admin/users/{target.id}/set-password">
+      <input type="hidden" name="csrf" value="{csrf}">
+      <label>নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)</label>
+      <input name="password" type="password" required autocomplete="new-password">
+      <label>আবার লিখুন</label>
+      <input name="password_confirm" type="password" required autocomplete="new-password">
+      <button class="primary" type="submit">পাসওয়ার্ড বসান</button>
+    </form>
+    <p class="note"><a href="/admin/users">← ব্যবহারকারী তালিকায় ফিরুন</a></p></div>"""
+    return _page("পাসওয়ার্ড বসান", body, user, request)
+
+
+@router.post("/admin/users/{user_id}/set-password")
+async def admin_set_password_submit(user_id: int, request: Request,
+                                    db: Session = Depends(get_db)):
+    user, redirect = _admin_only(request, db)
+    if redirect:
+        return redirect
+    data = await form_data(request)
+    if not auth.csrf_ok(request, data.get("csrf", "")):
+        return _redirect("/admin/users", err="আবার চেষ্টা করুন।")
+    target = db.get(models.User, user_id)
+    if not target:
+        return _redirect("/admin/users", err="ব্যবহারকারী পাওয়া যায়নি।")
+    if data.get("password", "") != data.get("password_confirm", ""):
+        return _redirect(f"/admin/users/{user_id}/set-password",
+                         err="দুইবার লেখা পাসওয়ার্ড মেলেনি।")
+    error = auth.admin_set_password(db, target, data.get("password", ""))
+    if error:
+        return _redirect(f"/admin/users/{user_id}/set-password", err=error)
+    return _redirect("/admin/users",
+                     msg=f"{target.name}-এর পাসওয়ার্ড বসানো হয়েছে। "
+                         "নতুন পাসওয়ার্ডটা তাকে জানিয়ে দিন।")
 
 
 @router.get("/admin/users/{user_id}/delete")
