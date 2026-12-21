@@ -29,7 +29,7 @@ _CSS = """
 * { box-sizing: border-box; }
 body { margin:0; font-family: system-ui, -apple-system, "Noto Sans Bengali", sans-serif;
        background:#f2f5f3; color:#1a2b22; }
-header { background:#0b7a45; color:#fff; padding:16px 24px;
+header { background:linear-gradient(90deg,#0b7a45,#e86a17); color:#fff; padding:16px 24px;
          display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
 header h1 { margin:0; font-size:22px; }
 header nav a { color:#fff; margin-left:16px; text-decoration:none; font-weight:600; }
@@ -43,7 +43,7 @@ main { max-width:960px; margin:0 auto; padding:20px 16px 40px; }
 label { display:block; font-weight:600; margin:14px 0 6px; }
 input, textarea { width:100%; padding:11px 12px; border:1px solid #cbd5cf; border-radius:10px; font-size:15px; }
 textarea { min-height:180px; }
-button.primary { background:#0b7a45; color:#fff; border:0; border-radius:10px;
+button.primary { background:linear-gradient(90deg,#0b7a45,#e86a17); color:#fff; border:0; border-radius:10px;
                  padding:12px 22px; font-size:16px; font-weight:700; cursor:pointer; margin-top:18px; }
 button.small { padding:7px 14px; font-size:14px; margin-top:0; }
 button.danger { background:#b91c1c; }
@@ -66,6 +66,22 @@ a { color:#0b7a45; }
 .authbox { max-width:460px; margin:40px auto; }
 .msg-in { background:#eef2f0; border-radius:12px; padding:10px 14px; margin:8px 0; max-width:85%; }
 .msg-out { background:#d9f2e4; border-radius:12px; padding:10px 14px; margin:8px 0 8px auto; max-width:85%; }
+/* QB AI কন্ট্রোল — টগল সুইচ (সবুজ চালু, কমলা pause) */
+.toggle-row { display:flex; justify-content:space-between; align-items:center;
+              gap:12px; padding:12px 14px; border:1px solid #e8ece9;
+              border-radius:12px; margin:10px 0; background:#fbfdfc; }
+.toggle-row .t-label { font-weight:700; }
+.toggle-row .t-note { color:#6b7a70; font-size:13px; font-weight:400; }
+.switch { position:relative; display:inline-block; width:52px; height:30px; flex:none; }
+.switch input { opacity:0; width:0; height:0; }
+.switch .slider { position:absolute; inset:0; background:#cbd5cf; border-radius:30px;
+                  cursor:pointer; transition:.2s; }
+.switch .slider:before { content:""; position:absolute; width:24px; height:24px;
+                  left:3px; top:3px; background:#fff; border-radius:50%; transition:.2s; }
+.switch input:checked + .slider { background:#0b7a45; }
+.switch input:checked + .slider:before { transform:translateX(22px); }
+.switch.pause input:checked + .slider { background:#e86a17; }
+.hours-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
 """
 
 
@@ -444,7 +460,8 @@ def dashboard_home(request: Request, db: Session = Depends(get_db)):
     <div class="card"><h3>সাম্প্রতিক অর্ডার</h3>
       <table><tr><th>অর্ডার নং</th><th>কাস্টমার</th><th>পণ্য</th><th>মোট</th><th>অবস্থা</th></tr>
       {recent_rows}</table>
-      <p class="note"><a href="/dashboard/orders">সব অর্ডার দেখুন →</a></p></div>"""
+      <p class="note"><a href="/dashboard/orders">সব অর্ডার দেখুন →</a></p></div>
+    {_bot_controls_card(shop, auth.csrf_token(request), back="/dashboard")}"""
     return _page("ড্যাশবোর্ড", body, user, request)
 
 
@@ -582,6 +599,97 @@ async def courier_entry(order_no: str, request: Request, db: Session = Depends(g
                      msg=f"কুরিয়ার এন্ট্রি হয়েছে{label}। ট্র্যাকিং: {result.tracking_id}")
 
 
+def _toggle(name: str, label: str, note: str, checked: bool,
+            pause: bool = False) -> str:
+    cls = "switch pause" if pause else "switch"
+    return f"""<div class="toggle-row">
+      <div><span class="t-label">{label}</span><br>
+      <span class="t-note">{note}</span></div>
+      <label class="{cls}"><input type="checkbox" name="{name}" value="yes"
+        {'checked' if checked else ''}><span class="slider"></span></label>
+    </div>"""
+
+
+def _bot_controls_card(shop, csrf: str, back: str = "/dashboard/settings") -> str:
+    """QB AI কন্ট্রোল কার্ড — চ্যানেল সুইচ, Pause, ব্যবসার সময়, Reply Delay।"""
+    if not shop:
+        return ""
+    wa_on = getattr(shop, "channel_whatsapp_enabled", None) is not False
+    return f"""<div class="card"><h2>🤖 QB AI কন্ট্রোল</h2>
+    <form method="post" action="/dashboard/bot-controls">
+      <input type="hidden" name="csrf" value="{csrf}">
+      <input type="hidden" name="back" value="{esc(back)}">
+      {_toggle("channel_whatsapp_enabled", "💬 WhatsApp AI",
+               "বন্ধ করলে WhatsApp-এ বট উত্তর দেবে না", wa_on)}
+      {_toggle("channel_messenger_enabled", "🔵 Messenger AI",
+               "শীঘ্রই আসছে — সুইচটা পছন্দ হিসেবে সেভ থাকবে",
+               bool(getattr(shop, "channel_messenger_enabled", False)))}
+      {_toggle("channel_instagram_enabled", "📸 Instagram AI",
+               "শীঘ্রই আসছে — সুইচটা পছন্দ হিসেবে সেভ থাকবে",
+               bool(getattr(shop, "channel_instagram_enabled", False)))}
+      {_toggle("bot_paused", "⏸️ Pause Bot",
+               "চালু করলে সব চ্যানেলে বটের উত্তর বন্ধ থাকবে",
+               bool(getattr(shop, "bot_paused", False)), pause=True)}
+      {_toggle("business_hours_enabled", "🕘 ব্যবসার সময়",
+               "চালু থাকলে সময়ের বাইরে শুধু নিচের বার্তাটা যাবে",
+               bool(getattr(shop, "business_hours_enabled", False)))}
+      <div class="hours-grid">
+        <div><label>শুরু (ঢাকার সময়)</label>
+        <input name="business_hours_start" type="time"
+               value="{esc(getattr(shop, 'business_hours_start', '') or '09:00')}"></div>
+        <div><label>শেষ (ঢাকার সময়)</label>
+        <input name="business_hours_end" type="time"
+               value="{esc(getattr(shop, 'business_hours_end', '') or '22:00')}"></div>
+      </div>
+      <label>সময়ের বাইরে পাঠানোর বার্তা</label>
+      <textarea name="outside_hours_message" style="min-height:80px">{esc(getattr(shop, 'outside_hours_message', '') or '')}</textarea>
+      <label>Reply Delay — উত্তর পাঠানোর আগে অপেক্ষা (সেকেন্ড, ০–২০)</label>
+      <input name="reply_delay_seconds" type="number" min="0" max="20" step="1"
+             value="{esc(getattr(shop, 'reply_delay_seconds', 0) or 0)}">
+      <p class="note">Delay-র সময় ক্রেতা "লিখছে…" ডট দেখবে — মানুষের মতো স্বাভাবিক লাগবে। ০ মানে সঙ্গে সঙ্গে উত্তর।</p>
+      <button class="primary" type="submit">কন্ট্রোল সেভ করুন</button>
+    </form></div>"""
+
+
+@router.post("/dashboard/bot-controls")
+async def bot_controls_submit(request: Request, db: Session = Depends(get_db)):
+    user, redirect = _guard(request, db)
+    if redirect:
+        return redirect
+    data = await form_data(request)
+    back = data.get("back", "/dashboard/settings")
+    if back not in ("/dashboard", "/dashboard/settings"):
+        back = "/dashboard/settings"
+    if not auth.csrf_ok(request, data.get("csrf", "")):
+        return _redirect(back, err="আবার চেষ্টা করুন।")
+    shop = _shop_of(db, user)
+    if not shop:
+        return _redirect(back, err="দোকান পাওয়া যায়নি।")
+    import re as _re
+    start = data.get("business_hours_start", "09:00").strip() or "09:00"
+    end = data.get("business_hours_end", "22:00").strip() or "22:00"
+    if not (_re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", start)
+            and _re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", end)):
+        return _redirect(back, err="ব্যবসার সময় ঠিকমতো দিন (ঘণ্টা:মিনিট)।")
+    try:
+        delay = int(float(data.get("reply_delay_seconds", "0") or 0))
+    except ValueError:
+        return _redirect(back, err="Reply Delay সংখ্যায় দিন (০–২০ সেকেন্ড)।")
+    # চেকবক্স না থাকা মানেই সুইচ বন্ধ
+    shop.channel_whatsapp_enabled = data.get("channel_whatsapp_enabled") == "yes"
+    shop.channel_messenger_enabled = data.get("channel_messenger_enabled") == "yes"
+    shop.channel_instagram_enabled = data.get("channel_instagram_enabled") == "yes"
+    shop.bot_paused = data.get("bot_paused") == "yes"
+    shop.business_hours_enabled = data.get("business_hours_enabled") == "yes"
+    shop.business_hours_start = start
+    shop.business_hours_end = end
+    shop.outside_hours_message = data.get(
+        "outside_hours_message", "").strip()[:500]
+    shop.reply_delay_seconds = max(0, min(20, delay))
+    db.commit()
+    return _redirect(back, msg="QB AI কন্ট্রোল সেভ হয়েছে।")
+
+
 @router.get("/dashboard/settings")
 def settings_page(request: Request, db: Session = Depends(get_db)):
     user, redirect = _guard(request, db)
@@ -595,7 +703,8 @@ def settings_page(request: Request, db: Session = Depends(get_db)):
                       if shop and shop.whatsapp_access_token_enc else "বসানো হয়নি")
     wa_connected = bool(shop and shop.whatsapp_phone_number_id
                         and shop.whatsapp_access_token_enc)
-    body = f"""{_flash(request)}<div class="card"><h2>⚙️ দোকানের সেটিংস</h2>
+    body = f"""{_flash(request)}{_bot_controls_card(shop, csrf)}
+    <div class="card"><h2>⚙️ দোকানের সেটিংস</h2>
     <form method="post" action="/dashboard/settings">
       <input type="hidden" name="csrf" value="{csrf}">
       <label>দোকানের নাম</label>
