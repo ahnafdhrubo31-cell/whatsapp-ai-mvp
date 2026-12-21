@@ -78,14 +78,25 @@ async def receive_webhook(request: Request):
                 reply = handle_incoming(wa_id, "text", body=incoming_text, wa_client=wa)
             elif mtype == "image":
                 incoming_text = "[ছবি] " + m.get("image", {}).get("caption", "")
-                # আসল পথে: wa.download_media(m['image']['id']) -> vision
-                reply = handle_incoming(wa_id, "image", media_bytes=b"",
-                                        filename=m.get("image", {}).get("caption", "product.jpg"),
-                                        wa_client=wa)
+                try:
+                    media, mime = wa.download_media_with_mime(m.get("image", {}).get("id", ""))
+                except Exception as e:
+                    print(f"[webhook] image download failed: {type(e).__name__}: {e}")
+                    media, mime = b"", ""
+                reply = handle_incoming(wa_id, "image", media_bytes=media,
+                                        filename="product.jpg", wa_client=wa)
             elif mtype in ("audio", "voice"):
                 incoming_text = "[ভয়েস মেসেজ]"
-                # আসল পথে: অডিও ডাউনলোড -> STT -> টেক্সট; উত্তর টেক্সটে
-                reply = handle_incoming(wa_id, "audio", media_bytes=b"", wa_client=wa)
+                media_obj = m.get("audio") or m.get("voice") or {}
+                try:
+                    media, mime = wa.download_media_with_mime(media_obj.get("id", ""))
+                    print(f"[webhook] voice downloaded bytes={len(media)} mime={mime or media_obj.get('mime_type','')}")
+                except Exception as e:
+                    print(f"[webhook] voice download failed: {type(e).__name__}: {e}")
+                    media, mime = b"", ""
+                ext = "ogg" if "ogg" in (mime or media_obj.get("mime_type","")) else "mp3"
+                reply = handle_incoming(wa_id, "audio", media_bytes=media,
+                                        filename=f"voice.{ext}", wa_client=wa)
             else:
                 incoming_text = f"[{mtype}]"
                 reply = "দুঃখিত, এই ধরনের মেসেজ এখনো সাপোর্ট করা হয় না। টেক্সট, ছবি বা ভয়েস পাঠান।"

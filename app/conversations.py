@@ -128,6 +128,11 @@ def _side_question_kind(text: str) -> str:
 def _send_product_image(wa_id: str, product: dict, wa_client) -> str:
     """প্রোডাক্টের ছবি পাঠিয়ে উত্তরের লেখা; ছবি না থাকলে লিংক/দুঃখিত।"""
     name = product.get("name_bn") or product.get("name") or "প্রোডাক্টটি"
+    if not (product.get("image") or product.get("image_url")):
+        try:
+            website_catalog.enrich_product_image(product)
+        except Exception:
+            pass
     image_url = (product.get("image_url") or product.get("image") or "").strip()
     if image_url:
         try:
