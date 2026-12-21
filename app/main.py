@@ -75,16 +75,17 @@ async def receive_webhook(request: Request):
             incoming_text = ""
             if mtype == "text":
                 incoming_text = m.get("text", {}).get("body", "")
-                reply = handle_incoming(wa_id, "text", body=incoming_text)
+                reply = handle_incoming(wa_id, "text", body=incoming_text, wa_client=wa)
             elif mtype == "image":
                 incoming_text = "[ছবি] " + m.get("image", {}).get("caption", "")
                 # আসল পথে: wa.download_media(m['image']['id']) -> vision
                 reply = handle_incoming(wa_id, "image", media_bytes=b"",
-                                        filename=m.get("image", {}).get("caption", "product.jpg"))
+                                        filename=m.get("image", {}).get("caption", "product.jpg"),
+                                        wa_client=wa)
             elif mtype in ("audio", "voice"):
                 incoming_text = "[ভয়েস মেসেজ]"
                 # আসল পথে: অডিও ডাউনলোড -> STT -> টেক্সট; উত্তর টেক্সটে
-                reply = handle_incoming(wa_id, "audio", media_bytes=b"")
+                reply = handle_incoming(wa_id, "audio", media_bytes=b"", wa_client=wa)
             else:
                 incoming_text = f"[{mtype}]"
                 reply = "দুঃখিত, এই ধরনের মেসেজ এখনো সাপোর্ট করা হয় না। টেক্সট, ছবি বা ভয়েস পাঠান।"
