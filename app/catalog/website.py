@@ -81,6 +81,8 @@ def map_website_product(item: dict) -> dict | None:
         "mrp": mrp,
         "category": category,
         "brand": brand,
+        "image": item.get("image") or item.get("image_url") or item.get("thumbnail") or "",
+        "url": item.get("url") or item.get("link") or "",
     }
 
 
@@ -245,3 +247,40 @@ def clear_website_cache(catalogue_url: str | None = None) -> None:
     for key in [k for k in _cache if k.startswith(f"{url}|")]:
         _cache.pop(key, None)
     crawler.clear_catalogue_cache(url)
+
+
+def enrich_product_image(product: dict, catalogue_url: str | None = None) -> dict:
+    """ছবি না থাকলে প্রোডাক্ট পেজ থেকে og:image/প্রথম পণ্য-ছবি আনা।
+
+    /wa-products API-তে ছবি থাকে না — তখন sku-র id দিয়ে slug বানিয়ে
+    (name-id) প্রোডাক্ট পেজ খোলা হয়; url থাকলে সরাসরি সেটাই।
+    """
+    if product.get("image") or product.get("image_url"):
+        return product
+    base = effective_catalogue_url(catalogue_url)
+    candidates = []
+    if product.get("url"):
+        candidates.append(product["url"])
+    sku = str(product.get("sku") or "")
+    m = re.search(r"(\d+)$", sku)
+    if base and m:
+        name = product.get("name_bn") or product.get("name") or ""
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        if slug:
+            candidates.append(f"{base}/product/{slug}-{m.group(1)}")
+    for url in candidates:
+        html = crawler._fetch_text(url)
+        if not html:
+            continue
+        og = re.search(r'property=["\']og:image["\'][^>]*content=["\']([^"\']+)', html, re.I) or \
+            re.search(r'content=["\']([^"\']+)["\'][^>]*property=["\']og:image', html, re.I)
+        img = og.group(1) if og else ""
+        if not img:
+            found = re.findall(r'(?:src|data-src|data-lazy-src)=["\']([^"\']*(?:uploads/product|/product/)[^"\']+)["\']', html, re.I)
+            img = found[0] if found else ""
+        if img:
+            from urllib.parse import urljoin
+            product["image"] = urljoin(url, img)
+            product.setdefault("url", url)
+            break
+    return product

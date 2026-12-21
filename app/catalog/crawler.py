@@ -65,7 +65,8 @@ _PRODUCT_HREF_RE = re.compile(
     r'href=["\']([^"\']*/(?:product|products|item|medicine)/[^"\']+)["\']', re.I)
 _ANCHOR_RE = re.compile(
     r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', re.I | re.S)
-_IMG_RE = re.compile(r'<img\b[^>]*src=["\']([^"\']+)["\']', re.I)
+_IMG_RE = re.compile(r'<img\b[^>]*(?:data-src|data-lazy-src|src)=["\']([^"\']+)["\']', re.I)
+_SRCSET_RE = re.compile(r'<img\b[^>]*srcset=["\']([^"\']+)["\']', re.I)
 _JSONLD_RE = re.compile(
     r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
     re.I | re.S)
@@ -294,6 +295,12 @@ def parse_html_products(page_html: str, page_url: str = "") -> list:
         window = page_html[max(0, start - 800):seg_end]
         img = _IMG_RE.search(window)
         image = urljoin(page_url, html_lib.unescape(img.group(1))) if img else ""
+        if not image or 'placeholder' in image or 'original.png' in image:
+            ss = _SRCSET_RE.search(window)
+            if ss:
+                first = ss.group(1).split(',')[0].strip().split(' ')[0]
+                if first:
+                    image = urljoin(page_url, html_lib.unescape(first))
         product = _make_product(name, price, url=url, image=image, mrp=mrp)
         if product:
             seen_urls.add(url)
