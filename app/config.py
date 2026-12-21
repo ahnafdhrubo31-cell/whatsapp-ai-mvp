@@ -36,6 +36,22 @@ class Settings:
     ADMIN_EMAIL: str = _env("ADMIN_EMAIL").lower()
     SESSION_DAYS: int = int(_env("SESSION_DAYS", "30") or 30)
 
+    # পাসওয়ার্ড রিসেট ইমেইল (SMTP) — খালি থাকলে ইমেইল যাবে না, তখন
+    # admin পেজ থেকে রিসেট লিংক বানিয়ে গ্রাহককে পাঠাতে হবে।
+    SMTP_HOST: str = _env("SMTP_HOST")
+    SMTP_PORT: int = int(_env("SMTP_PORT", "587") or 587)
+    SMTP_USERNAME: str = _env("SMTP_USERNAME")
+    SMTP_PASSWORD: str = _env("SMTP_PASSWORD")
+    SMTP_FROM: str = _env("SMTP_FROM")  # যেমন: QB AI <no-reply@example.com>
+    SMTP_USE_TLS: str = _env("SMTP_USE_TLS", "true").lower()
+    # রিসেট লিংকের মূল ঠিকানা (যেমন https://whatsapp-ai-mvp-1bc9.onrender.com);
+    # খালি থাকলে অনুরোধের ঠিকানা থেকেই বানানো হয়
+    APP_BASE_URL: str = _env("APP_BASE_URL").rstrip("/")
+    # admin নিজে পাসওয়ার্ড ভুলে আটকে গেলে এককালীন উদ্ধার-কোড: Render env-এ
+    # কমপক্ষে ২০ অক্ষরের গোপন কোড বসিয়ে /admin-recovery-তে ব্যবহার করে
+    # সঙ্গে সঙ্গে env থেকে মুছে ফেলতে হবে। খালি/ছোট হলে পেজটাই বন্ধ থাকে।
+    ADMIN_RECOVERY_CODE: str = _env("ADMIN_RECOVERY_CODE")
+
     DATABASE_URL: str = _env("DATABASE_URL", f"sqlite:///{BASE_DIR}/mvp.db")
     MOCK_MODE: str = _env("MOCK_MODE", "true").lower()  # "true" = আসল API কল নয়
     SHOP_NAME: str = _env("SHOP_NAME", "ধ্রুব শপ")
@@ -64,6 +80,10 @@ class Settings:
         if not self.WHATSAPP_TOKEN:
             return True
         return self.MOCK_MODE == "true"
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.SMTP_HOST and self.SMTP_FROM)
 
     @property
     def has_llm(self) -> bool:

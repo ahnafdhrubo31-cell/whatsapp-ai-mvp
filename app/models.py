@@ -50,6 +50,18 @@ class AuthSession(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     expires_at = Column(DateTime, nullable=False)
 
+class PasswordResetToken(Base):
+    """পাসওয়ার্ড রিসেট লিংক — DB-তে শুধু token-এর hash, মেয়াদ ১ ঘণ্টা,
+    একবার ব্যবহার হলেই used_at বসে (আবার চলবে না)।"""
+    __tablename__ = "password_reset_tokens"
+    token_hash = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_by = Column(String(20), default="self")  # self / admin
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+
+
 class Product(Base):
     __tablename__ = "products"
     id = Column(Integer, primary_key=True)

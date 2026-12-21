@@ -166,6 +166,86 @@ def revoke_sessions(db: Session, user: models.User) -> None:
      .delete(synchronize_session=False))
 
 
+# ---------------- পাসওয়ার্ড রিসেট ----------------
+
+RESET_TOKEN_HOURS = 1
+MIN_PASSWORD_LEN = 6
+
+
+def create_password_reset_token(db: Session, user: models.User,
+                                created_by: str = "self") -> str:
+    """নতুন রিসেট token (আসলটা ফেরত, DB-তে শুধু hash)। আগের অব্যবহৃত
+    token সব বাতিল — একসঙ্গে একটাই লিংক চলবে।"""
+    (db.query(models.PasswordResetToken)
+     .filter(models.PasswordResetToken.user_id == user.id,
+             models.PasswordResetToken.used_at.is_(None))
+     .delete(synchronize_session=False))
+    token = secrets.token_urlsafe(32)
+    db.add(models.PasswordResetToken(
+        token_hash=_token_hash(token), user_id=user.id,
+        created_by=created_by,
+        expires_at=datetime.utcnow() + timedelta(hours=RESET_TOKEN_HOURS)))
+    db.commit()
+    return token
+
+
+def pending_reset_request(db: Session, user: models.User):
+    """অব্যবহৃত, মেয়াদ-থাকা রিসেট অনুরোধ (admin পেজে দেখানোর জন্য)।"""
+    return (db.query(models.PasswordResetToken)
+            .filter(models.PasswordResetToken.user_id == user.id,
+                    models.PasswordResetToken.used_at.is_(None),
+                    models.PasswordResetToken.expires_at > datetime.utcnow())
+            .order_by(models.PasswordResetToken.created_at.desc())
+            .first())
+
+
+def user_for_reset_token(db: Session, token: str) -> models.User | None:
+    if not token:
+        return None
+    row = db.get(models.PasswordResetToken, _token_hash(token))
+    if not row or row.used_at is not None or row.expires_at < datetime.utcnow():
+        return None
+    return db.get(models.User, row.user_id)
+
+
+def _apply_new_password(db: Session, user: models.User, new_password: str) -> str:
+    """পাসওয়ার্ড বসানো + সব সেশন ও রিসেট token বাতিল। error ফেরত।"""
+    if len(new_password) < MIN_PASSWORD_LEN:
+        return f"পাসওয়ার্ড কমপক্ষে {MIN_PASSWORD_LEN} অক্ষরের হতে হবে।"
+    user.password_hash = hash_password(new_password)
+    revoke_sessions(db, user)
+    (db.query(models.PasswordResetToken)
+     .filter(models.PasswordResetToken.user_id == user.id)
+     .delete(synchronize_session=False))
+    db.commit()
+    return ""
+
+
+def reset_password_with_token(db: Session, token: str,
+                              new_password: str) -> tuple[models.User | None, str]:
+    user = user_for_reset_token(db, token)
+    if user is None:
+        return None, "লিংকটা কাজ করছে না — মেয়াদ শেষ বা আগেই ব্যবহার হয়েছে। আবার রিসেট লিংক চান।"
+    error = _apply_new_password(db, user, new_password)
+    return (None, error) if error else (user, "")
+
+
+def admin_set_password(db: Session, user: models.User, new_password: str) -> str:
+    """Admin গ্রাহকের হয়ে সরাসরি নতুন পাসওয়ার্ড বসান (সেশন বাতিলসহ)।"""
+    return _apply_new_password(db, user, new_password)
+
+
+def admin_user(db: Session) -> models.User | None:
+    """উদ্ধার-কোডের লক্ষ্য: ADMIN_EMAIL-এর ব্যবহারকারী, নইলে প্রথম admin।"""
+    if settings.ADMIN_EMAIL:
+        user = (db.query(models.User)
+                .filter(models.User.email == settings.ADMIN_EMAIL).first())
+        if user:
+            return user
+    return (db.query(models.User).filter(models.User.role == "admin")
+            .order_by(models.User.id).first())
+
+
 def approve_user(db: Session, user: models.User) -> None:
     """অনুমোদন / hold থেকে আবার চালু (reactivate) — দুটোতেই একই।"""
     user.status = "approved"
@@ -206,6 +286,9 @@ def delete_user(db: Session, user: models.User) -> None:
     shop = db.get(models.Shop, user.shop_id) if user.shop_id else None
     own_shop = shop if shop is not None and shop.owner_user_id == user.id else None
     revoke_sessions(db, user)
+    (db.query(models.PasswordResetToken)
+     .filter(models.PasswordResetToken.user_id == user.id)
+     .delete(synchronize_session=False))
     if own_shop is not None:
         shop_id = own_shop.id
         order_ids = [row[0] for row in db.query(models.Order.id)
