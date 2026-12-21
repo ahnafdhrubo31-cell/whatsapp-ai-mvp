@@ -79,6 +79,13 @@ _TRANSLIT_DICT = {
     "অ্যান্টিবায়োটিক": "antibiotic", "ট্যাবলেট": "tablet",
     "ক্যাপসুল": "capsule", "সিরাপ": "syrup", "মধু": "honey",
     "হানি": "honey", "পিওর": "pure", "খাঁটি": "pure", "খাটি": "pure",
+    # বহু-শব্দ পণ্যের অংশ — নিয়মে চপার->chopar হতো, chopper মিলত না
+    "চপার": "chopper", "মিনি": "mini", "ওয়াশাকা": "washaka",
+    "ওসাকা": "osaka", "ওশাকা": "osaka",
+    "মাল্টিফাংশনাল": "multifunctional", "মাল্টিফাংশন": "multifunction",
+    "কুকার": "cooker", "গ্রাইন্ডার": "grinder", "ব্লেন্ডার": "blender",
+    "মিক্সার": "mixer", "ওভেন": "oven", "ফ্রিজ": "fridge",
+    "স্লাইসার": "slicer", "কাটার": "cutter", "ইলেকট্রিক": "electric",
 }
 
 
@@ -156,6 +163,39 @@ def extract_query_words(text: str) -> list:
     return out
 
 
+def _query_concepts(text: str) -> list:
+    """খোঁজার প্রতিটা অর্থপূর্ণ শব্দ একটা ধারণা — তার সব রূপ একসঙ্গে।
+
+    'মিনি' আর 'mini' আলাদা শব্দ নয়, একই ধারণার দুই রূপ; আলাদা গুনলে
+    বাংলা নামের পণ্য (দুই রূপই মেলে) ইংরেজি নামের পণ্যের চেয়ে এগিয়ে
+    যেত, আর শুধু 'মিনি' বললে বাকি মিনি পণ্য তালিকা থেকে বাদ পড়ত।
+    ফেরত: [(রূপের সেট, সংখ্যা কিনা), ...]
+    """
+    concepts, seen = [], set()
+    for w in _tokens(text):
+        # "চপারটা" -> "চপার", "হানিটা" -> "হানি"
+        if w.endswith(("টা", "টি")) and len(w) > 4:
+            w = w[:-2]
+        if w in QUERY_STOP_WORDS or w in FORM_WORDS:
+            continue
+        if len(w) < 3 and not w[0].isdigit():
+            continue
+        forms = {w}
+        key = _phonetic_key(w)
+        if key and len(key) >= 3:
+            forms.add(key)
+        if re.search(r"[\u0980-\u09FF]", w):
+            latin = bengali_to_latin(w)
+            if latin and len(latin) >= 3:
+                forms.add(latin)
+        marker = frozenset(forms)
+        if marker in seen or any(forms & c[0] for c in concepts):
+            continue
+        seen.add(marker)
+        concepts.append((forms, w[0].isdigit()))
+    return concepts
+
+
 def _product_text(product) -> str:
     parts = [product.get("sku") or "", product.get("name") or "",
              product.get("name_bn") or "", product.get("brand") or "",
@@ -200,11 +240,12 @@ def _ranked_with_scores(text: str, products):
     লাগবে; শুধু শক্তির সংখ্যা (20) বা ধরন (tab) মিললে হবে না।
     স্কোর: (ব্র্যান্ড মিলের সংখ্যা, মান+বিরলতা+শক্তি বোনাস)।
     """
-    query_words = extract_query_words(text)
-    if not query_words or not products:
+    concepts = _query_concepts(text)
+    if not concepts or not products:
         return []
-    brand_words = [w for w in query_words if not w[0].isdigit()]
-    strength_words = [w for w in query_words if w[0].isdigit()]
+    brand_concepts = [forms for forms, is_digit in concepts if not is_digit]
+    strength_words = [next(iter(forms)) for forms, is_digit in concepts
+                      if is_digit]
     prepared, seen_skus = [], set()
     for p in products:
         if p.get("sku") in seen_skus:
@@ -213,11 +254,13 @@ def _ranked_with_scores(text: str, products):
         prepared.append((p, _product_tokens(_product_text(p))))
     matched = []
     for p, toks in prepared:
-        qualities = {w: _match_quality(w, toks) for w in brand_words}
-        hits = [w for w, q in qualities.items() if q > 0]
-        if brand_words and not hits:
+        # ধারণা প্রতি সেরা রূপের মান — মিনি/mini একবারই গোনা হয়
+        qualities = [max(_match_quality(f, toks) for f in forms)
+                     for forms in brand_concepts]
+        hits = [i for i, q in enumerate(qualities) if q > 0]
+        if brand_concepts and not hits:
             continue
-        if not brand_words and not any(w in toks for w in strength_words):
+        if not brand_concepts and not any(w in toks for w in strength_words):
             continue
         strength_hits = sum(1 for w in strength_words if w in toks)
         matched.append((p, hits, qualities, strength_hits))
@@ -225,12 +268,12 @@ def _ranked_with_scores(text: str, products):
         return []
     n = len(matched)
     idf = {}
-    for w in brand_words:
-        df = sum(1 for _, hits, _, _ in matched if w in hits)
-        idf[w] = math.log(n / df) if df else 0.0
+    for i in range(len(brand_concepts)):
+        df = sum(1 for _, hits, _, _ in matched if i in hits)
+        idf[i] = math.log(n / df) if df else 0.0
     scored = []
     for p, hits, qualities, strength_hits in matched:
-        quality = sum(qualities[w] + idf[w] for w in hits)
+        quality = sum(qualities[i] + idf[i] for i in hits)
         # শক্তি মিললে বোনাস, না মিললে সামান্য কম — maxpro 20mg-তে 20-ই আগে
         strength_score = strength_hits * 1.5 if strength_words else 0
         score = (len(hits), round(quality + strength_score, 6))
@@ -255,6 +298,33 @@ def top_products_by_text(text: str, products):
         return []
     best = ranked[0][0]
     return [p for s, p in ranked if s == best]
+
+
+def partial_products_by_text(text: str, products):
+    """আংশিক শব্দে খোঁজা — বহু-শব্দ নামের যেকোনো এক শব্দেই তালিকা।
+
+    'Washaka Multifunctional Mini Chopper'-এর ক্ষেত্রে শুধু 'চপার',
+    শুধু 'মিনি' বা 'মিনি চপার' বললেও ওই শব্দ থাকা সব পণ্য আসবে,
+    বেশি শব্দ মেলা পণ্য আগে। তবে নির্দিষ্ট পুরো নাম (৩+ শব্দ, সবই
+    মিলেছে যেমন 'prestige electric grinder') বললে শুধু পুরো মেলা
+    পণ্যই আসবে — আংশিক মিলের ভিড়ে সঠিকটা হারাবে না। মাঝামাঝি
+    ক্ষেত্রে সেরা মিলের অন্তত অর্ধেক শব্দ মিলতে হবে, যাতে
+    'osaka multinational mini chopper'-এ শুধু 'mini' মেলা ওজন মাপার
+    স্কেল তালিকায় না আসে। শব্দ-সীমানা নিয়ম আগের মতোই —
+    'napa' দিয়ে 'anapril' আসবে না।
+    """
+    ranked = _ranked_with_scores(text, products)
+    if not ranked:
+        return []
+    concepts = [c for c in _query_concepts(text) if not c[1]]
+    best_hits = ranked[0][0][0]
+    if len(concepts) >= 3 and best_hits >= len(concepts):
+        threshold = best_hits
+    elif len(concepts) <= 2:
+        threshold = 1
+    else:
+        threshold = math.ceil(best_hits / 2)
+    return [p for s, p in ranked if s[0] >= threshold]
 
 
 def find_products_by_text(text: str, products):

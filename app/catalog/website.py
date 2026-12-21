@@ -161,10 +161,10 @@ def _search_queries(text: str) -> tuple:
     for w in words:
         if len(w) < 3 or w.lower() in _STOP_WORDS or w in base:
             continue
-        base.append(w)
         latin = bengali_to_latin(w)
         if latin and latin != w.lower() and latin not in base:
-            base.append(latin)  # মোনাস -> monas, সাইটে ইংরেজি নামে খোঁজ
+            base.append(latin)  # চপার -> chopper, সাইটে ইংরেজি নামে খোঁজ আগে
+        base.append(w)
         if len(w) >= 4:
             stem = w[:-1]
             if len(stem) >= 3 and stem not in base and stem not in stems:
@@ -188,13 +188,19 @@ def search_website_products(text: str, catalogue_url: str | None = None) -> list
             found = rank_products_by_text(text, catalogue)
             if found:
                 return found[:20]
-        # ২) ক্যাশে নেই (বা ক্রল এখনো চলছে) — সাইটের নিজের live search
+        # ২) ক্যাশে নেই (বা ক্রল এখনো চলছে) — সাইটের নিজের live search।
+        # প্রতিটা শব্দের ফল এক করা হয় ('মিনি চপার'-এ মিনির পণ্যও আসবে,
+        # চপারের পণ্যও — প্রথম শব্দের ফলেই থেমে যাওয়া হয় না)
         words, _stems = _search_queries(text)
-        for word in words[:2]:
-            live = crawler.search_live(url, word)
-            if live:
-                ranked = rank_products_by_text(text, live)
-                return (ranked or live)[:20]
+        live_all, seen_skus = [], set()
+        for word in words[:6]:
+            for p in crawler.search_live(url, word):
+                if p.get("sku") not in seen_skus:
+                    seen_skus.add(p.get("sku"))
+                    live_all.append(p)
+        if live_all:
+            ranked = rank_products_by_text(text, live_all)
+            return (ranked or live_all)[:20]
     # ৩) /wa-products API q-সার্চ (fallback — অন্য দোকানেরটা নয়)
     if not _api_fallback_allowed(url):
         return []
