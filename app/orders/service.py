@@ -192,6 +192,19 @@ class OrderDraft:
     def missing_details(self) -> list[str]:
         return [f for f in DETAIL_FIELDS if not self.data.get(f)]
 
+    def resume_question(self) -> str:
+        """মাঝপথে প্রশ্নের উত্তর দেওয়ার পর অর্ডারে ফেরার ছোট প্রশ্ন।"""
+        if self.status == "CONFIRM_PENDING":
+            return "সব ঠিক থাকলে 'কনফার্ম' লিখুন।"
+        step = self.current_step
+        if step == "details":
+            missing = self.missing_details()
+            if len(missing) >= 3:
+                return "অর্ডারটি শেষ করতে আপনার নাম, মোবাইল নম্বর ও ডেলিভারি ঠিকানা একসাথে লিখুন।"
+            if missing:
+                return MISSING_QUESTIONS[missing[0]]
+        return self.next_question()
+
     def _feed_details(self, t: str) -> tuple[str, str]:
         """নাম+ফোন+ঠিকানা একসাথে নেওয়া; বাদ পড়লে শুধু সেটাই আবার চাওয়া।"""
         missing = self.missing_details()
