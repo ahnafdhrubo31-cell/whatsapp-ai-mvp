@@ -23,10 +23,18 @@ from app.orders.service import OrderDraft, is_cancel, is_confirm, parse_details
 from app.shop_context import get_bot_shop_context
 from app.whatsapp.client import WhatsAppClient
 
-# চলমান অর্ডারের খসড়া — MVP-তে ইন-মেমরি (পরে DB/Redis-এ নেওয়া যাবে)
+# চলমান অর্ডারের খসড়া — MVP-তে ইন-মেমরি (পরে DB/Redis-এ নেওয়া যাবে)।
+# চাবি দোকানভিত্তিক: একই কাস্টমার দুই দোকানে অর্ডার করলে খসড়া মিশবে না।
+# default shop-এর চাবি শুধু wa_id (আগের আচরণ), routed দোকানের "shop:wa"।
 ACTIVE_DRAFTS: dict[str, OrderDraft] = {}
 # অর্ডার করতে চায় কিন্তু প্রোডাক্টের নাম এখনো বলেনি — পরের মেসেজে নাম এলেই অর্ডার শুরু
 AWAITING_PRODUCT: set[str] = set()
+
+
+def _draft_key(wa_id: str, shop_ctx) -> str:
+    if shop_ctx is not None and getattr(shop_ctx, "routed_by_phone_id", False):
+        return f"{shop_ctx.shop_id}:{wa_id}"
+    return wa_id
 
 def _normalize_query_with_gemini(text: str) -> str:
     """Gemini থাকলে নাম+শক্তি বের করা; না থাকলে/ব্যর্থ হলে খালি।"""
@@ -44,7 +52,8 @@ def _normalize_query_with_gemini(text: str) -> str:
 HISTORY_LIMIT = 10
 
 
-def get_history(wa_id: str, limit: int = HISTORY_LIMIT) -> list[dict]:
+def get_history(wa_id: str, limit: int = HISTORY_LIMIT,
+                shop_id: int = 1) -> list[dict]:
     """DB থেকে এই কাস্টমারের শেষ ~১০ মেসেজ — Gemini প্রসঙ্গ মনে রাখতে।
 
     বর্তমান মেসেজ এখনো DB-তে ওঠেনি (webhook উত্তর পাঠানোর পর সেভ করে),
@@ -54,7 +63,7 @@ def get_history(wa_id: str, limit: int = HISTORY_LIMIT) -> list[dict]:
     db = SessionLocal()
     try:
         conv = (db.query(models.Conversation)
-                .filter(models.Conversation.shop_id == 1,
+                .filter(models.Conversation.shop_id == (shop_id or 1),
                         models.Conversation.customer_wa_id == wa_id,
                         models.Conversation.status != "closed")
                 .order_by(models.Conversation.id.desc()).first())
@@ -190,11 +199,13 @@ def _answer_side_question(kind: str, text: str, draft, wa_id: str,
     return answer + "\n\n" + draft.resume_question()
 
 
-def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) -> str:
+def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None,
+                shop_ctx=None) -> str:
     wa_client = wa_client or WhatsAppClient()
     # ড্যাশবোর্ডের সেটিংস: admin shop-এর ওয়েবসাইট URL থাকলে ক্যাটালগ
     # সেখান থেকেই (env CATALOGUE_URL তখন চলবে না), নলেজ বেসও সেখান থেকে
-    shop_ctx = get_bot_shop_context()
+    # webhook phone id দিয়ে দোকান মিললে সেই context-ই আসে; না হলে default
+    shop_ctx = shop_ctx or get_bot_shop_context()
     if not shop_ctx.is_active:
         return ""  # দোকান hold/inactive — বট চুপ থাকবে, উত্তর পাঠানো হবে না
     catalogue_url = shop_ctx.catalogue_url
@@ -204,17 +215,18 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
     # বাংলা সংখ্যা (০-৯) আগেই ইংরেজিতে বদলে নেওয়া — ফোন, পরিমাণ, সব যাচাইয়ে কাজ করে
     text = normalize_bengali_digits(text or "")
     # আগের ~১০ মেসেজ — প্রসঙ্গ মনে রেখে উত্তর দিতে (Gemini-তেও যায়)
-    history = get_history(wa_id)
+    history = get_history(wa_id, shop_id=shop_ctx.shop_id or 1)
 
+    key = _draft_key(wa_id, shop_ctx)
     if is_opt_out(text):
-        AWAITING_PRODUCT.discard(wa_id)
+        AWAITING_PRODUCT.discard(key)
         return "ঠিক আছে, আর ফলোআপ মেসেজ পাঠাব না। প্রয়োজনে আপনি যেকোনো সময় লিখতে পারেন।"
 
-    draft = ACTIVE_DRAFTS.get(wa_id)
+    draft = ACTIVE_DRAFTS.get(key)
     if draft:
         if is_cancel(text):
-            del ACTIVE_DRAFTS[wa_id]
-            AWAITING_PRODUCT.discard(wa_id)
+            del ACTIVE_DRAFTS[key]
+            AWAITING_PRODUCT.discard(key)
             return "অর্ডারটি বাতিল করা হয়েছে। অন্য কিছু লাগলে জানাবেন।"
         if draft.status == "CONFIRM_PENDING":
             if is_confirm(text):
@@ -226,7 +238,8 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
                 db = SessionLocal()
                 try:
                     db.add(models.Order(
-                        order_no=order_no, customer_wa_id=wa_id,
+                        order_no=order_no, shop_id=shop_ctx.shop_id or 1,
+                        customer_wa_id=wa_id,
                         customer_name=d.get("name", ""), phone=d.get("phone", ""),
                         address=d.get("address", ""), product_sku=d.get("product_sku", ""),
                         product_name=d.get("product_name", ""), variant=d.get("variant", ""),
@@ -236,6 +249,7 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
                         confirmed_at=datetime.utcnow()))
                     # অর্ডার করলে ওই কাস্টমারের ফলোআপ বন্ধ
                     db.query(models.FollowUp).filter(
+                        models.FollowUp.shop_id == (shop_ctx.shop_id or 1),
                         models.FollowUp.customer_wa_id == wa_id,
                         models.FollowUp.status == "scheduled").update(
                         {"status": "stopped", "stop_reason": "ordered"})
@@ -244,7 +258,7 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
                     db.rollback()
                 finally:
                     db.close()
-                del ACTIVE_DRAFTS[wa_id]
+                del ACTIVE_DRAFTS[key]
                 return (f"অর্ডার কনফার্ম হয়েছে! অর্ডার নম্বর: {order_no}\n"
                         f"মোট {tot['total']:.0f} টাকা (ক্যাশ অন ডেলিভারি)। "
                         f"Steadfast-এ পাঠানোর পর ট্র্যাকিং জানিয়ে দেওয়া হবে। ধন্যবাদ!")
@@ -279,7 +293,7 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
         reply, _state = draft.feed(text)
         return reply
 
-    if wa_id in AWAITING_PRODUCT and _side_question_kind(text):
+    if key in AWAITING_PRODUCT and _side_question_kind(text):
         # প্রোডাক্ট বাছাইয়ের অপেক্ষায় প্রশ্ন — উত্তর দিয়ে আবার নাম চাওয়া,
         # অর্ডারের ইচ্ছাটা হারিয়ে যাবে না
         kind = _side_question_kind(text)
@@ -297,7 +311,7 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
                 history=history)["reply"]
         return answer + "\n\nকোন প্রোডাক্টটি অর্ডার করতে চান, নামটি লিখুন।"
 
-    if wa_id in AWAITING_PRODUCT:
+    if key in AWAITING_PRODUCT:
         # অর্ডারের জন্য প্রোডাক্ট বাছাইয়ের উত্তর — নাম দিলেই চলবে (যেমন "টি-শার্ট")
         if detect_intent(text) in ("unknown", "order"):
             product = find_product_by_text(text, products)
@@ -307,10 +321,10 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
                 if searched:
                     product = find_product_by_text(text, searched) or searched[0]
             if product:
-                AWAITING_PRODUCT.discard(wa_id)
-                ACTIVE_DRAFTS[wa_id] = OrderDraft(product)
-                return f"অবশ্যই! {product['name_bn']}-এর অর্ডার নিচ্ছি। " + ACTIVE_DRAFTS[wa_id].next_question()
-        AWAITING_PRODUCT.discard(wa_id)
+                AWAITING_PRODUCT.discard(key)
+                ACTIVE_DRAFTS[key] = OrderDraft(product)
+                return f"অবশ্যই! {product['name_bn']}-এর অর্ডার নিচ্ছি। " + ACTIVE_DRAFTS[key].next_question()
+        AWAITING_PRODUCT.discard(key)
         # অন্য কিছু জানতে চাইলে (দাম/ডেলিভারি/...) — সাধারণভাবে উত্তর দেওয়া হবে
 
     # ছবি চাইলে — নামে বা আগের কথায় প্রোডাক্ট থাকলে ছবিটাই পাঠানো হয়
@@ -365,11 +379,11 @@ def handle_text(wa_id: str, text: str, wa_client: WhatsAppClient | None = None) 
                                     delivery_outside_dhaka=shop_ctx.delivery_outside_dhaka,
                                     history=history)
     if result["intent"] == "order" and result["product"]:
-        ACTIVE_DRAFTS[wa_id] = OrderDraft(result["product"])
-        return result["reply"] + " " + ACTIVE_DRAFTS[wa_id].next_question()
+        ACTIVE_DRAFTS[key] = OrderDraft(result["product"])
+        return result["reply"] + " " + ACTIVE_DRAFTS[key].next_question()
     if result["intent"] == "order" and not result["product"]:
         # প্রোডাক্টের নাম জানা নেই — পরের মেসেজে নাম এলেই অর্ডার শুরু হবে
-        AWAITING_PRODUCT.add(wa_id)
+        AWAITING_PRODUCT.add(key)
     return result["reply"]
 
 def handle_image(wa_id: str, image_bytes: bytes, filename: str = "",
@@ -383,7 +397,8 @@ def handle_image(wa_id: str, image_bytes: bytes, filename: str = "",
     return reply_for_image(result, SAMPLE_PRODUCTS)
 
 def handle_voice(wa_id: str, audio_bytes: bytes, filename: str = "",
-                 preset_text: str = "", wa_client: WhatsAppClient | None = None) -> str:
+                 preset_text: str = "", wa_client: WhatsAppClient | None = None,
+                 shop_ctx=None) -> str:
     """ভয়েস শুনে টেক্সটে উত্তর — ভয়েস রিপ্লাই পাঠানো হয় না।"""
     # কী থাকলে আসল Whisper, না থাকলে Mock (preset_text থাকলে সেটাই)
     provider = get_stt_provider(api_key=settings.OPENAI_API_KEY,
@@ -395,22 +410,25 @@ def handle_voice(wa_id: str, audio_bytes: bytes, filename: str = "",
     if not transcript.ok or not transcript.text.strip():
         return ("আপনার ভয়েসটি স্পষ্ট শোনা যায়নি। অনুগ্রহ করে আবার বলবেন, "
                 "অথবা টাইপ করে লিখবেন।")
-    return handle_text(wa_id, transcript.text, wa_client)
+    return handle_text(wa_id, transcript.text, wa_client, shop_ctx=shop_ctx)
 
 def handle_incoming(wa_id: str, msg_type: str, body: str = "",
                     media_bytes: bytes = b"", filename: str = "",
                     preset_voice_text: str = "",
-                    wa_client: WhatsAppClient | None = None) -> str:
+                    wa_client: WhatsAppClient | None = None,
+                    shop_ctx=None) -> str:
     """Webhook হ্যান্ডলারের মূল এন্ট্রি — টেক্সট উত্তর ফেরত দেয়।
 
     দোকান hold/inactive হলে খালি "" — webhook তখন কোনো উত্তর পাঠায় না।
     wa_client দিলে প্রোডাক্টের ছবি সরাসরি WhatsApp-এ পাঠানো যায়।
     """
-    if not get_bot_shop_context().is_active:
+    shop_ctx = shop_ctx or get_bot_shop_context()
+    if not shop_ctx.is_active:
         return ""
     if msg_type == "image":
         return handle_image(wa_id, media_bytes, filename, wa_client)
     if msg_type in ("audio", "voice"):
         return handle_voice(wa_id, media_bytes, filename,
-                            preset_text=preset_voice_text, wa_client=wa_client)
-    return handle_text(wa_id, body or "", wa_client)
+                            preset_text=preset_voice_text, wa_client=wa_client,
+                            shop_ctx=shop_ctx)
+    return handle_text(wa_id, body or "", wa_client, shop_ctx=shop_ctx)

@@ -13,6 +13,10 @@ class Shop(Base):
     website_url = Column(String(500), default="")  # URL-only ক্যাটালগ সিঙ্ক
     whatsapp_number = Column(String(30), default="")  # দোকানের WhatsApp নম্বর
     whatsapp_phone_number_id = Column(String(100), default="")  # Meta Phone ID
+    whatsapp_waba_id = Column(String(100), default="")  # WhatsApp Business Account ID
+    # দোকানের নিজের Meta access token — secrets_box দিয়ে এনক্রিপ্ট করা থাকে,
+    # পেজে কখনো দেখানো হয় না (শুধু "বসানো আছে" অবস্থা)
+    whatsapp_access_token_enc = Column(Text, default="")
     delivery_inside_dhaka = Column(Float, default=60)
     delivery_outside_dhaka = Column(Float, default=120)
     # দোকানের নিজের Steadfast কী — ড্যাশবোর্ডে বসায়, পেজে কখনো পুরোটা দেখানো হয় না

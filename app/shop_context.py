@@ -1,17 +1,18 @@
-"""বট কোন দোকানের হয়ে উত্তর দেবে — dashboard সেটিংস থেকে।
+"""বট কোন দোকানের হয়ে উত্তর দেবে — multi-tenant রাউটিং।
 
-এখন বট একটাই (default/admin shop)। ড্যাশবোর্ডে admin যে ওয়েবসাইট
-URL বসাবেন, বটের ক্যাটালগ সেখান থেকেই আসবে — CATALOGUE_URL env
-শুধু তখনই চলবে যখন ড্যাশবোর্ডে URL বসানো নেই। নলেজ বেসের লেখাও
-এখান থেকেই প্রতি মেসেজে পড়া হয় (ক্যাশ নেই, সেভ করলেই কার্যকর)।
-পরে multi-tenant হলে WhatsApp নম্বর অনুযায়ী shop বাছা যাবে।
+Webhook-এর metadata.phone_number_id দিয়ে দোকান চেনা হয়: যে দোকানের
+whatsapp_phone_number_id মিলবে, ক্যাটালগ/নলেজ/ডেলিভারি/অর্ডার সব
+তারই হবে, উত্তর যাবে তার নিজের token দিয়ে। কোনো দোকান না মিললে
+default/admin shop (আগের আচরণ) — env CATALOGUE_URL তখনই চলবে যখন
+ড্যাশবোর্ডে URL বসানো নেই।
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app import models
 from app.catalog.crawler import normalize_base_url
 from app.config import settings
 from app.database import SessionLocal
+from app.secrets_box import decrypt_secret
 
 
 @dataclass
@@ -25,6 +26,11 @@ class BotShopContext:
     # দোকান hold/inactive হলে False — তখন বট উত্তর দেবে না।
     # env-fallback-এ (কোনো দোকানই নেই) True, যাতে বট অকারণে না থামে।
     is_active: bool = True
+    # multi-tenant WhatsApp পরিচয় — token ডিক্রিপ্ট করা, repr-এ দেখা যাবে না
+    whatsapp_phone_number_id: str = ""
+    whatsapp_waba_id: str = ""
+    whatsapp_access_token: str = field(default="", repr=False)
+    routed_by_phone_id: bool = False  # webhook-এর phone id দিয়ে মিলেছে কিনা
 
     @property
     def catalogue_url(self) -> str:
@@ -42,6 +48,10 @@ def _context_from_shop(shop) -> BotShopContext:
         delivery_outside_dhaka=shop.delivery_outside_dhaka,
         # পুরনো DB-তে NULL থাকলে active ধরেই চলবে, শুধু False হলেই বন্ধ
         is_active=shop.is_active is not False,
+        whatsapp_phone_number_id=(shop.whatsapp_phone_number_id or "").strip(),
+        whatsapp_waba_id=(shop.whatsapp_waba_id or "").strip(),
+        whatsapp_access_token=decrypt_secret(
+            shop.whatsapp_access_token_enc or ""),
     )
 
 
@@ -83,3 +93,34 @@ def effective_catalogue_url(catalogue_url: str | None = None) -> str:
         return normalize_base_url(catalogue_url) or normalize_base_url(
             settings.CATALOGUE_URL)
     return get_bot_shop_context().catalogue_url
+
+
+def get_shop_context_by_phone_id(phone_number_id: str,
+                                 db=None) -> BotShopContext:
+    """Webhook-এর phone_number_id -> সেই দোকানের context।
+
+    মিল না পেলে (বা id খালি হলে) default/admin shop — পুরনো এক-নম্বরের
+    বট আগের মতোই চলবে। Hold করা দোকান মিললে is_active=False আসে,
+    বট তখন চুপ থাকে (অন্য দোকানের হয়ে উত্তর যায় না)।
+    """
+    pid = (phone_number_id or "").strip()
+    if pid:
+        own_session = db is None
+        session = db or SessionLocal()
+        try:
+            shop = (session.query(models.Shop)
+                    .filter(models.Shop.whatsapp_phone_number_id == pid)
+                    .order_by(models.Shop.id).first())
+            if shop is not None:
+                ctx = _context_from_shop(shop)
+                ctx.routed_by_phone_id = True
+                return ctx
+        except Exception:
+            try:
+                session.rollback()
+            except Exception:
+                pass
+        finally:
+            if own_session:
+                session.close()
+    return get_bot_shop_context(db)

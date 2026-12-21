@@ -16,6 +16,7 @@ from app.dashboard.router import router as dashboard_router
 from app.dashboard.web import router as saas_router
 from app.database import SessionLocal, init_db
 from app.followup.scheduler import schedule_first
+from app.shop_context import get_shop_context_by_phone_id
 from app.whatsapp.client import OUTBOX, WhatsAppClient
 
 app = FastAPI(title="WhatsApp AI Auto-Reply MVP", version="0.1.0")
@@ -63,66 +64,79 @@ def verify_webhook(hub_mode: str = Query("", alias="hub.mode"),
 @app.post("/webhook/whatsapp")
 async def receive_webhook(request: Request):
     payload = await request.json()
-    wa = WhatsAppClient()
     try:
-        entry = payload["entry"][0]["changes"][0]["value"]
-        messages = entry.get("messages", [])
-        for m in messages:
-            if not _claim_message(m.get("id", "")):
-                continue  # Meta retry — এই মেসেজের উত্তর আগেই গেছে
-            # উত্তর তৈরির আগেই read + "লিখছে…" দেখানো — কাস্টমার অপেক্ষা
-            # করবে, হতাশ হবে না। Best effort, ব্যর্থ হলেও উত্তর চলবে।
-            try:
-                wa.mark_read_typing(m.get("id", ""))
-            except Exception as e:
-                print(f"[webhook] typing indicator failed: {e}")
-            wa_id = m.get("from", "")
-            mtype = m.get("type", "text")
-            incoming_text = ""
-            if mtype == "text":
-                incoming_text = m.get("text", {}).get("body", "")
-                reply = handle_incoming(wa_id, "text", body=incoming_text, wa_client=wa)
-            elif mtype == "image":
-                incoming_text = "[ছবি] " + m.get("image", {}).get("caption", "")
-                try:
-                    media, mime = wa.download_media_with_mime(m.get("image", {}).get("id", ""))
-                except Exception as e:
-                    print(f"[webhook] image download failed: {type(e).__name__}: {e}")
-                    media, mime = b"", ""
-                reply = handle_incoming(wa_id, "image", media_bytes=media,
-                                        filename="product.jpg", wa_client=wa)
-            elif mtype in ("audio", "voice"):
-                incoming_text = "[ভয়েস মেসেজ]"
-                media_obj = m.get("audio") or m.get("voice") or {}
-                try:
-                    media, mime = wa.download_media_with_mime(media_obj.get("id", ""))
-                    print(f"[webhook] voice downloaded bytes={len(media)} mime={mime or media_obj.get('mime_type','')}")
-                except Exception as e:
-                    print(f"[webhook] voice download failed: {type(e).__name__}: {e}")
-                    media, mime = b"", ""
-                ext = "ogg" if "ogg" in (mime or media_obj.get("mime_type","")) else "mp3"
-                reply = handle_incoming(wa_id, "audio", media_bytes=media,
-                                        filename=f"voice.{ext}", wa_client=wa)
-            else:
-                incoming_text = f"[{mtype}]"
-                reply = "দুঃখিত, এই ধরনের মেসেজ এখনো সাপোর্ট করা হয় না। টেক্সট, ছবি বা ভয়েস পাঠান।"
-            # উত্তর পাঠানো ব্যর্থ হলেও webhook 200 দেবে — না হলে Meta একই
-            # মেসেজ ৫ বার পাঠিয়ে লগ ভরে ফেলে; ভুলটা উপরে লগে থাকবে
-            # খালি reply = দোকান hold/inactive, বট উত্তর দেবে না
-            if reply:
-                try:
-                    wa.send_text(wa_id, reply)
-                except Exception as e:
-                    print(f"[webhook] reply failed for {wa_id}: {e}")
-            # ড্যাশবোর্ডে কথোপকথন দেখানোর জন্য মেসেজ সেভ (default shop)
-            _log_conversation(wa_id, mtype, incoming_text, reply,
-                              m.get("id", ""))
-            # আগ্রহী কাস্টমার চিহ্নিত করা — ফলোআপের জন্য (DB-তে FollowUp রো)
-            _track_interest(wa_id, reply)
-    except (KeyError, IndexError, TypeError):
+        changes = []
+        for entry in payload.get("entry", []):
+            changes.extend(entry.get("changes", []))
+        for change in changes:
+            value = change.get("value", {})
+            # কোন নম্বরে মেসেজ এসেছে — সেই দোকানের বটই উত্তর দেবে
+            phone_id = (value.get("metadata", {}) or {}).get(
+                "phone_number_id", "")
+            shop_ctx = get_shop_context_by_phone_id(phone_id)
+            wa = WhatsAppClient(
+                phone_number_id=shop_ctx.whatsapp_phone_number_id or phone_id,
+                token=shop_ctx.whatsapp_access_token)
+            for m in value.get("messages", []):
+                _handle_message(m, wa, shop_ctx)
+    except (KeyError, IndexError, TypeError, AttributeError):
         # Meta-র status update ইত্যাদি — উত্তর দেওয়ার কিছু নেই
         pass
     return {"ok": True}
+
+
+def _handle_message(m: dict, wa: WhatsAppClient, shop_ctx):
+    if not _claim_message(m.get("id", "")):
+        return  # Meta retry — এই মেসেজের উত্তর আগেই গেছে
+    # উত্তর তৈরির আগেই read + "লিখছে…" — best effort
+    try:
+        wa.mark_read_typing(m.get("id", ""))
+    except Exception as e:
+        print(f"[webhook] typing indicator failed: {e}")
+    wa_id = m.get("from", "")
+    mtype = m.get("type", "text")
+    incoming_text = ""
+    if mtype == "text":
+        incoming_text = m.get("text", {}).get("body", "")
+        reply = handle_incoming(wa_id, "text", body=incoming_text,
+                                wa_client=wa, shop_ctx=shop_ctx)
+    elif mtype == "image":
+        incoming_text = "[ছবি] " + m.get("image", {}).get("caption", "")
+        try:
+            media, mime = wa.download_media_with_mime(m.get("image", {}).get("id", ""))
+        except Exception as e:
+            print(f"[webhook] image download failed: {type(e).__name__}: {e}")
+            media, mime = b"", ""
+        reply = handle_incoming(wa_id, "image", media_bytes=media,
+                                filename="product.jpg", wa_client=wa,
+                                shop_ctx=shop_ctx)
+    elif mtype in ("audio", "voice"):
+        incoming_text = "[ভয়েস মেসেজ]"
+        media_obj = m.get("audio") or m.get("voice") or {}
+        try:
+            media, mime = wa.download_media_with_mime(media_obj.get("id", ""))
+            print(f"[webhook] voice downloaded bytes={len(media)} mime={mime or media_obj.get('mime_type','')}")
+        except Exception as e:
+            print(f"[webhook] voice download failed: {type(e).__name__}: {e}")
+            media, mime = b"", ""
+        ext = "ogg" if "ogg" in (mime or media_obj.get("mime_type", "")) else "mp3"
+        reply = handle_incoming(wa_id, "audio", media_bytes=media,
+                                filename=f"voice.{ext}", wa_client=wa,
+                                shop_ctx=shop_ctx)
+    else:
+        incoming_text = f"[{mtype}]"
+        reply = "দুঃখিত, এই ধরনের মেসেজ এখনো সাপোর্ট করা হয় না। টেক্সট, ছবি বা ভয়েস পাঠান।"
+    # খালি reply = দোকান hold/inactive, বট উত্তর দেবে না
+    if reply:
+        try:
+            wa.send_text(wa_id, reply)
+        except Exception as e:
+            print(f"[webhook] reply failed for {wa_id}: {e}")
+    shop_id = shop_ctx.shop_id or 1
+    _log_conversation(wa_id, mtype, incoming_text, reply, m.get("id", ""),
+                      shop_id=shop_id)
+    _track_interest(wa_id, reply, shop_id=shop_id)
+
 
 _SEEN_MESSAGE_IDS: set = set()
 
@@ -152,21 +166,22 @@ def _claim_message(message_id: str) -> bool:
 
 
 def _log_conversation(wa_id: str, msg_type: str, incoming: str,
-                      reply: str, wa_message_id: str = ""):
+                      reply: str, wa_message_id: str = "",
+                      shop_id: int = 1):
     """কথোপকথন DB-তে রাখা — ড্যাশবোর্ডে দেখানোর জন্য।
 
     ব্যর্থ হলে চুপচাপ বাদ — বটের উত্তর কখনো আটকাবে না।
-    বট আপাতত default shop (id 1)-এর; multi-tenant রাউটিং পরে।
+    কথোপকথন সেই দোকানেরই হয় যার নম্বরে মেসেজ এসেছে।
     """
     db = SessionLocal()
     try:
         conv = (db.query(models.Conversation)
-                .filter(models.Conversation.shop_id == 1,
+                .filter(models.Conversation.shop_id == shop_id,
                         models.Conversation.customer_wa_id == wa_id,
                         models.Conversation.status != "closed")
                 .order_by(models.Conversation.id.desc()).first())
         if not conv:
-            conv = models.Conversation(shop_id=1, customer_wa_id=wa_id)
+            conv = models.Conversation(shop_id=shop_id, customer_wa_id=wa_id)
             db.add(conv)
             db.flush()
         db.add(models.Message(conversation_id=conv.id, direction="in",
@@ -183,17 +198,18 @@ def _log_conversation(wa_id: str, msg_type: str, incoming: str,
         db.close()
 
 
-def _track_interest(wa_id: str, reply: str):
+def _track_interest(wa_id: str, reply: str, shop_id: int = 1):
     """দাম জেনে অর্ডার না করলে ফলোআপ নির্ধারণ — প্রথমটি ~৪ ঘণ্টা পর।"""
     if "দাম" not in reply:
         return
     db = SessionLocal()
     try:
         existing = db.query(models.FollowUp).filter(
+            models.FollowUp.shop_id == shop_id,
             models.FollowUp.customer_wa_id == wa_id,
             models.FollowUp.status == "scheduled").first()
         if not existing:
-            db.add(models.FollowUp(customer_wa_id=wa_id, next_at=schedule_first(datetime.utcnow())))
+            db.add(models.FollowUp(shop_id=shop_id, customer_wa_id=wa_id, next_at=schedule_first(datetime.utcnow())))
             db.commit()
     finally:
         db.close()

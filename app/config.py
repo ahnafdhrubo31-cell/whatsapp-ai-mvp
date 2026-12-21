@@ -13,6 +13,8 @@ class Settings:
     WHATSAPP_PHONE_NUMBER_ID: str = _env("WHATSAPP_PHONE_NUMBER_ID")
     VERIFY_TOKEN: str = _env("VERIFY_TOKEN", "dhruba-verify-123")
     WHATSAPP_API_VERSION: str = _env("WHATSAPP_API_VERSION", "v21.0")
+    # দোকানভিত্তিক WhatsApp token এনক্রিপশনের চাবি (Render env-এ বসাতে হবে)
+    TOKEN_ENCRYPTION_KEY: str = _env("TOKEN_ENCRYPTION_KEY")
 
     # AI / LLM — খালি থাকলে রুল-ভিত্তিক রিপ্লাই ইঞ্জিন চলে
     OPENAI_API_KEY: str = _env("OPENAI_API_KEY")
