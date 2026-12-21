@@ -6,7 +6,10 @@ OPENAI_API_KEY থাকলে, ক্যাটালগ কনটেক্স�
 LLM ব্যর্থ হলে রুল ইঞ্জিনের হ্যান্ডওভার উত্তর দেওয়া হয়।
 """
 import re
-from app.catalog.products import find_product_by_text, top_products_by_text
+from app.catalog.products import (_match_quality, _product_text,
+                                  _product_tokens, _query_concepts,
+                                  find_product_by_text,
+                                  partial_products_by_text)
 from app.config import settings
 
 # দাম/স্টকের প্রশ্নে একসঙ্গে সর্বোচ্চ কয়টা মিল দেখানো হবে
@@ -153,6 +156,17 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
     LLM উত্তরে প্রসঙ্গ মনে রাখতে, আর "এটার দাম কত?"-তে প্রোডাক্ট চিনতে।
     """
     intent = detect_intent(text)
+    if intent == "unknown":
+        # শুধু পণ্যের শব্দ বললেও ("চপার", "মিনি চপার") তালিকা দেখানো হয় —
+        # তবে সব শব্দই কোনো না কোনো পণ্যে মিলতে হবে, নাহলে এটা খোলা প্রশ্ন
+        concepts = [c for c in _query_concepts(text) if not c[1]]
+        if 1 <= len(concepts) <= 4 and partial_products_by_text(text, products):
+            all_tokens = [_product_tokens(_product_text(p))
+                          for p in partial_products_by_text(text, products)]
+            if all(any(_match_quality(f, toks) > 0
+                       for f in forms for toks in all_tokens)
+                   for forms, _ in concepts):
+                intent = "stock"
     product = find_product_by_text(text, products)
     if not product and intent in ("price", "stock", "order"):
         product = product_from_history(history, products)
@@ -177,9 +191,10 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
         return {"reply": f"আসসালামু আলাইকুম! {shop_name}-এ স্বাগতম। দাম, স্টক বা অর্ডার — যেকোনো বিষয়ে জিজ্ঞেস করুন।{example_txt}",
                 "intent": intent, "product": None, "handoff": False}
     if intent in ("price", "stock"):
-        # শুধু সেরা স্কোরের মিলগুলোই — 'Prestige' মিললেই স্লাইসার আসবে না,
-        # কুকার চাইলে কুকারই আসবে; একই স্কোরে সবাই তালিকায় আসে
-        matches = top_products_by_text(text, products)
+        # আংশিক শব্দেও তালিকা — 'চপার'/'মিনি' এক শব্দেই ওই শব্দের সব
+        # পণ্য (বেশি শব্দ মেলা আগে, সর্বোচ্চ ৮টা দেখানো হয়); নির্দিষ্ট
+        # পুরো নামে শুধু পুরো মেলা পণ্য, 'Prestige' মিললেই স্লাইসার নয়
+        matches = partial_products_by_text(text, products)
         if not matches and product:
             matches = [product]  # "এটার দাম কত?" — আগের কথার প্রোডাক্ট
         if len(matches) > 1:
@@ -203,6 +218,13 @@ def generate_reply(text: str, products, shop_name: str = "ধ্রুব শপ
         return {"reply": f"ডেলিভারি চার্জ ঢাকার ভেতরে {inside:.0f} টাকা, ঢাকার বাইরে {outside:.0f} টাকা। ক্যাশ অন ডেলিভারি (COD) আছে। ঢাকার ভেতরে ১-২ দিন, বাইরে ২-৩ দিন লাগে।",
                 "intent": intent, "product": None, "handoff": False}
     if intent == "order" and product:
+        matches = partial_products_by_text(text, products)
+        concepts = [c for c in _query_concepts(text) if not c[1]]
+        if len(matches) > 1 and len(concepts) <= 2:
+            # শুধু 'চপার নিতে চাই' — কোনটা, তালিকা দেখিয়ে জিজ্ঞেস করা হয়,
+            # অনুমান করে একটার অর্ডার শুরু করা হয় না
+            return {"reply": format_matches_list(matches),
+                    "intent": intent, "product": None, "handoff": False}
         return {"reply": f"অবশ্যই! {product['name_bn']}-এর অর্ডার নিচ্ছি।",
                 "intent": intent, "product": product, "handoff": False}
     if intent == "order":
