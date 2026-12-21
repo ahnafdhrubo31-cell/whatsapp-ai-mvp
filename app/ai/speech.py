@@ -80,9 +80,11 @@ class GeminiSTTProvider:
     def transcribe(self, audio_bytes: bytes, filename: str = "") -> Transcript:
         if not audio_bytes or len(audio_bytes) > MAX_AUDIO_BYTES:
             return Transcript(text="", ok=False)
+        mime = "audio/mpeg" if (filename or "").endswith(".mp3") else "audio/ogg"
         try:
-            text = self._client.transcribe_audio(audio_bytes).strip()
-        except Exception:
+            text = self._client.transcribe_audio(audio_bytes, mime_type=mime).strip()
+        except Exception as e:
+            print(f"[stt] gemini transcribe failed bytes={len(audio_bytes)} mime={mime}: {type(e).__name__}: {e}")
             return Transcript(text="", ok=False)
         return Transcript(text=text, ok=bool(text))
 
