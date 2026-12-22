@@ -140,7 +140,65 @@ a { color:#0b7a45; }
 .switch input:checked + .slider:before { transform:translateX(22px); }
 .switch.pause input:checked + .slider { background:#e86a17; }
 .hours-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+/* পাসওয়ার্ড ফিল্ডে চোখ (eye) বাটন — ডান পাশে, দেখা/লুকানো */
+.pw-wrap { position:relative; display:block; }
+.pw-wrap input { padding-right:50px; }
+.pw-toggle { position:absolute; right:4px; top:50%; transform:translateY(-50%);
+             width:42px; height:42px; margin:0; padding:0; border:0;
+             background:none; border-radius:9px; cursor:pointer; color:#6b7a70;
+             display:flex; align-items:center; justify-content:center;
+             -webkit-tap-highlight-color:transparent; }
+.pw-toggle:hover { color:#0b7a45; background:#eef6f1; }
+.pw-toggle:focus-visible { outline:2px solid #0b7a45; outline-offset:1px; color:#0b7a45; }
+.pw-toggle svg { width:22px; height:22px; pointer-events:none; }
 """
+
+# সব পাসওয়ার্ড ফিল্ডে (type=password) ডান পাশে চোখের বাটন বসায় —
+# চাপ দিলে লেখা দেখা যায়, আবার চাপ দিলে লুকিয়ে যায়। নতুন ফিল্ড
+# যোগ হলেও নিজে থেকেই বাটন পাবে, আলাদা করে কিছু করতে হবে না।
+_PW_TOGGLE_JS = """
+<script>
+(function () {
+  var EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+    + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
+    + ' aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8'
+    + '-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+  var EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"'
+    + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
+    + ' aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7'
+    + ' 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1'
+    + ' 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1'
+    + '-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  document.querySelectorAll('input[type="password"]').forEach(function (input) {
+    if (input.dataset.pwToggle) return;
+    input.dataset.pwToggle = "1";
+    var what = /password|code/.test(input.name || "") ? "পাসওয়ার্ড" : "গোপন লেখা";
+    var wrap = document.createElement("span");
+    wrap.className = "pw-wrap";
+    input.parentNode.insertBefore(wrap, input);
+    wrap.appendChild(input);
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pw-toggle";
+    btn.innerHTML = EYE;
+    btn.setAttribute("aria-label", what + " দেখান");
+    btn.title = what + " দেখান";
+    btn.setAttribute("aria-pressed", "false");
+    btn.addEventListener("click", function () {
+      var show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.innerHTML = show ? EYE_OFF : EYE;
+      btn.setAttribute("aria-label", what + (show ? " লুকান" : " দেখান"));
+      btn.title = what + (show ? " লুকান" : " দেখান");
+      btn.setAttribute("aria-pressed", show ? "true" : "false");
+      input.focus();
+      try { input.setSelectionRange(input.value.length, input.value.length); }
+      catch (e) {}
+    });
+    wrap.appendChild(btn);
+  });
+})();
+</script>"""
 
 
 def esc(value) -> str:
@@ -235,7 +293,7 @@ def _page(title: str, body: str, user: models.User | None = None,
     </div>
     <main>{body}</main>
   </div>
-</div></body></html>""")
+</div>{_PW_TOGGLE_JS}</body></html>""")
     # লগইন/রেজিস্ট্রেশন/অপেক্ষার পেজ: সাইডবার ছাড়া সহজ লেআউট
     logout = ""
     if user is not None and request is not None:
@@ -247,7 +305,7 @@ def _page(title: str, body: str, user: models.User | None = None,
   <div><span class="logo"><span class="zap">⚡</span> QB AI</span>
   <span class="tag"> · Quick Bikri — AI সেলস এজেন্ট</span></div>{logout}
 </header>
-<main>{body}</main></body></html>""")
+<main>{body}</main>{_PW_TOGGLE_JS}</body></html>""")
 
 
 def _flash(request: Request) -> str:
